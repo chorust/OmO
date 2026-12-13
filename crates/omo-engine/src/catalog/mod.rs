@@ -46,6 +46,8 @@ pub enum CatalogError {
     UnknownGrid { kind: String },
     #[error("invalid spatial_layout: {detail}")]
     InvalidSpatialLayout { detail: String },
+    #[error("invalid archive_layout: {detail}")]
+    InvalidArchiveLayout { detail: String },
     #[error("default window {start}–{end} h is outside the declared cycle horizons")]
     WindowOutsideHorizons { start: u32, end: u32 },
     #[error("catalog has no entries")]
@@ -70,6 +72,9 @@ impl Catalog {
             CatalogValidationError::UnknownGrid { kind } => CatalogError::UnknownGrid { kind },
             CatalogValidationError::InvalidSpatialLayout { detail } => {
                 CatalogError::InvalidSpatialLayout { detail }
+            }
+            CatalogValidationError::InvalidArchiveLayout { detail } => {
+                CatalogError::InvalidArchiveLayout { detail }
             }
             CatalogValidationError::WindowOutsideHorizons { start, end } => {
                 CatalogError::WindowOutsideHorizons { start, end }

@@ -55,10 +55,19 @@ class WorkerClient:
         self.selector = selectors.DefaultSelector()
         self.selector.register(self.proc.stdout, selectors.EVENT_READ)
         self._next = 1
-        self.send("hello", {"bootstrap_config": config})
-        self.wait("ready", 1, timeout=120)
+        self.last_progress: list[dict] = []
+        try:
+            self.send("hello", {"bootstrap_config": config})
+            self.wait("ready", 1, timeout=120)
+        except BaseException:
+            self.proc.kill()
+            self.proc.wait()
+            self.selector.close()
+            raise
 
     def send(self, kind: str, body: dict, request_id: int | None = None) -> int:
+        if kind == "archive_materialize":
+            self.last_progress = []
         if request_id is None:
             request_id = self._next
             self._next += 1
@@ -91,6 +100,9 @@ class WorkerClient:
             item = self.event(deadline)
             if item["request_id"] != request_id:
                 continue
+            if item["kind"] == "progress":
+                self.last_progress.append(item.get("body", {}))
+                continue
             if item["kind"] == kind:
                 return item["body"]
             if item["kind"] in ("failed", "bootstrap_failed"):
@@ -105,6 +117,9 @@ class WorkerClient:
             self.proc.wait(timeout=10)
         except Exception:  # noqa: BLE001
             self.proc.kill()
+            self.proc.wait()
+        finally:
+            self.selector.close()
 
 
 def stage_artifact(root: Path, workdir: Path, channel: str = "github-release-unsigned") -> Path:

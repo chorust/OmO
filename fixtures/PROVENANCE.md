@@ -37,6 +37,12 @@ The engine runs `SELECT value FROM read_om(<fixture>) ORDER BY value ASC NULLS F
 - The sampled stations and run contain no null values, so null-position equality is vacuously satisfied for this reference.
 
 
+## ERA5 spatial and composite fixtures (feature 004)
+
+- `fixtures/era5/polygons/miniatures.geojson` is synthetic public-domain test geometry authored for feature 004. It contains a province-shaped polygon covering grid cells, a valid basin multipolygon, a sub-cell polygon for nearest-centroid fallback, and a self-intersecting bow-tie polygon for make-valid/reject behavior. Properties use `feature_id` and `feature_name`; coordinates are WGS 84. Size: 1,026 bytes; SHA-256 `8773a7f0475cb089dca5677a474aad68197735f5012e1bcb9dc932d4fa77945e`.
+- `fixtures/era5/events.csv` is synthetic public-domain event input authored for feature 004. It includes duplicate event-year rows, DJF and JJA slices, positive and negative classes, and years suitable for fixed and centered baseline checks. Size: 236 bytes; SHA-256 `336d32440211899ca00d96e5ee288c863f6f8311cac5114d3b7f8e75c87600cf`.
+- These fixtures contain no third-party geographic or climate data; they are deterministic operator inputs, not production province or basin boundaries.
+
 ## M2 map fixtures (feature 003)
 
 ### `fixtures/geodata/ne_50m_coast_borders.ocb1` — built-in offline coastlines/borders (`OCB1`)

@@ -26,9 +26,51 @@ pub struct Variable {
 pub struct DataLayout {
     pub kind: String,
     pub base: String,
+    #[serde(default)]
     pub latest: String,
+    #[serde(default)]
     pub object: String,
+    #[serde(default)]
     pub meta: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct YearArchiveSpec {
+    pub start_year: i32,
+    pub end_year: i32,
+    pub object: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ChunkArchiveSpec {
+    pub cutover_utc: String,
+    pub min_chunk_index: u64,
+    pub object: String,
+    pub index_pad: u8,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ArchiveLayout {
+    pub static_meta_path: String,
+    #[serde(default)]
+    pub static_elevation_path: Option<String>,
+    pub dimensions: Vec<String>,
+    pub temporal_resolution_seconds: u32,
+    pub chunk_time_length: u32,
+    #[serde(default)]
+    pub year_archive: Option<YearArchiveSpec>,
+    pub chunk_archive: ChunkArchiveSpec,
+    pub default_rollup_op: crate::archive::RollupOp,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RegularGridParams {
+    pub nx: u32,
+    pub ny: u32,
+    pub lat0: f64,
+    pub lon0: f64,
+    pub dlat: f64,
+    pub dlon: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -36,6 +78,18 @@ pub struct GridSpec {
     pub kind: String,
     pub duckomo_domain: String,
     pub points: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nx: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ny: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lat0: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lon0: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dlat: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dlon: Option<f64>,
 }
 
 /// Optional Open-Meteo `data_spatial` single-timestep layout (feature 003, `contracts/catalog-m2.md`).
@@ -90,9 +144,13 @@ pub struct CatalogEntry {
     pub variable: Variable,
     pub layout: DataLayout,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_layout: Option<ArchiveLayout>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spatial_layout: Option<SpatialLayout>,
     pub grid: GridSpec,
+    #[serde(default)]
     pub cycles: BTreeMap<String, u32>,
+    #[serde(default)]
     pub default_window_h: [u32; 2],
     pub max_distance_m: u32,
     pub attribution: Vec<String>,
@@ -230,7 +288,7 @@ pub struct SqlSessionResult {
 }
 
 pub const CATALOG_SCHEMA: &str = "omo-catalog/1";
-const KNOWN_LAYOUTS: &[&str] = &["data_run"];
+const KNOWN_LAYOUTS: &[&str] = &["data_run", "archive_om"];
 const KNOWN_GRIDS: &[&str] = &["reduced_gaussian_o1280", "regular_latlon"];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -256,6 +314,8 @@ pub enum CatalogValidationError {
     UnknownGrid { kind: String },
     #[error("invalid spatial_layout: {detail}")]
     InvalidSpatialLayout { detail: String },
+    #[error("invalid archive_layout: {detail}")]
+    InvalidArchiveLayout { detail: String },
     #[error("default window {start}–{end} h is outside the declared cycle horizons")]
     WindowOutsideHorizons { start: u32, end: u32 },
     #[error("catalog has no entries")]
@@ -269,6 +329,130 @@ struct RawCatalogDocument {
     version: Option<String>,
     #[serde(default)]
     entries: Vec<CatalogEntry>,
+}
+
+fn validate_archive_entry(
+    entry: &CatalogEntry,
+    archive: &ArchiveLayout,
+) -> Result<(), CatalogValidationError> {
+    let invalid = |detail: String| CatalogValidationError::InvalidArchiveLayout { detail };
+    let base = entry.layout.base.as_str();
+    let local_absolute = std::path::Path::new(base).is_absolute();
+    if base.is_empty()
+        || !(base.starts_with("s3://") || base.starts_with("https://") || local_absolute)
+        || !base.ends_with('/')
+    {
+        return Err(invalid(format!(
+            "{} has invalid archive base `{base}`",
+            entry.id
+        )));
+    }
+    if archive.static_meta_path.is_empty() || archive.static_meta_path.split('/').any(|p| p == "..")
+    {
+        return Err(invalid(
+            "static_meta_path must be a safe relative path".into(),
+        ));
+    }
+    let mut dimensions = std::collections::BTreeSet::new();
+    if archive
+        .dimensions
+        .iter()
+        .any(|dimension| !dimensions.insert(dimension.as_str()))
+        || !["lat", "lon", "time"]
+            .iter()
+            .all(|axis| dimensions.contains(*axis))
+    {
+        return Err(invalid(
+            "dimensions must contain unique lat, lon, and time axes".into(),
+        ));
+    }
+    if archive.temporal_resolution_seconds == 0 || archive.chunk_time_length == 0 {
+        return Err(invalid(
+            "temporal resolution and chunk length must be positive".into(),
+        ));
+    }
+    let chunk = &archive.chunk_archive;
+    let Some(cutover) = chunk
+        .cutover_utc
+        .strip_suffix('Z')
+        .and_then(|_| crate::utc::parse_utc_rfc3339(&chunk.cutover_utc))
+    else {
+        return Err(invalid(
+            "cutover_utc must be an RFC 3339 UTC timestamp ending in Z".into(),
+        ));
+    };
+    if !chunk.object.contains("{chunk_index}") {
+        return Err(invalid(
+            "chunk object template must contain {chunk_index}".into(),
+        ));
+    }
+    let step = i64::from(archive.temporal_resolution_seconds);
+    let first_chunk = chunk
+        .min_chunk_index
+        .checked_mul(u64::from(archive.chunk_time_length))
+        .and_then(|slots| slots.checked_mul(u64::from(archive.temporal_resolution_seconds)))
+        .and_then(|seconds| i64::try_from(seconds).ok())
+        .ok_or_else(|| invalid("first chunk time overflows UTC range".into()))?;
+    if cutover < first_chunk || (cutover - first_chunk) % step != 0 {
+        return Err(invalid(
+            "cutover must align to the chunk time grid and not precede its first slot".into(),
+        ));
+    }
+    if let Some(years) = &archive.year_archive {
+        if years.start_year > years.end_year || !years.object.contains("{YYYY}") {
+            return Err(invalid(
+                "year archive range or object template is invalid".into(),
+            ));
+        }
+        let first_year =
+            crate::utc::parse_utc_rfc3339(&format!("{:04}-01-01T00:00:00Z", years.start_year))
+                .ok_or_else(|| {
+                    invalid("year archive start is outside the supported UTC range".into())
+                })?;
+        let after_last_year =
+            crate::utc::parse_utc_rfc3339(&format!("{:04}-01-01T00:00:00Z", years.end_year + 1))
+                .ok_or_else(|| {
+                    invalid("year archive end is outside the supported UTC range".into())
+                })?;
+        if cutover <= first_year || cutover > after_last_year || (cutover - first_year) % step != 0
+        {
+            return Err(invalid("cutover must follow the first annual slot, be no later than the last year boundary, and align to the time grid".into()));
+        }
+    }
+    let (Some(nx), Some(ny), Some(lat0), Some(lon0), Some(dlat), Some(dlon)) = (
+        entry.grid.nx,
+        entry.grid.ny,
+        entry.grid.lat0,
+        entry.grid.lon0,
+        entry.grid.dlat,
+        entry.grid.dlon,
+    ) else {
+        return Err(invalid(
+            "archive grid is missing regular_latlon parameters".into(),
+        ));
+    };
+    let points = u64::from(nx).checked_mul(u64::from(ny));
+    if entry.grid.kind != "regular_latlon"
+        || nx == 0
+        || ny == 0
+        || !lat0.is_finite()
+        || !lon0.is_finite()
+        || !dlat.is_finite()
+        || dlat <= 0.0
+        || !dlon.is_finite()
+        || dlon <= 0.0
+        || points != Some(entry.grid.points)
+    {
+        return Err(invalid(
+            "regular_latlon parameters are invalid or nx * ny differs from points".into(),
+        ));
+    }
+    if entry.attribution.is_empty() {
+        return Err(invalid(
+            "archive entry attribution must not be empty".into(),
+        ));
+    }
+    Ok(())
 }
 
 impl CatalogDocument {
@@ -285,15 +469,34 @@ impl CatalogDocument {
         if raw.entries.is_empty() {
             return Err(CatalogValidationError::Empty);
         }
-        let defaults = raw.entries.iter().filter(|entry| entry.is_default).count();
-        if defaults != 1 {
-            return Err(CatalogValidationError::DefaultCount { count: defaults });
+        let defaults: Vec<_> = raw
+            .entries
+            .iter()
+            .filter(|entry| entry.is_default)
+            .collect();
+        if defaults.len() != 1 {
+            return Err(CatalogValidationError::DefaultCount {
+                count: defaults.len(),
+            });
+        }
+        if defaults[0].layout.kind == "archive_om" {
+            return Err(CatalogValidationError::InvalidArchiveLayout {
+                detail: "the default catalog entry must use data_run".to_owned(),
+            });
         }
         for entry in &raw.entries {
             if !KNOWN_LAYOUTS.contains(&entry.layout.kind.as_str()) {
                 return Err(CatalogValidationError::UnknownLayout {
                     kind: entry.layout.kind.clone(),
                 });
+            }
+            if entry.layout.kind == "archive_om" {
+                let archive = entry.archive_layout.as_ref().ok_or_else(|| {
+                    CatalogValidationError::InvalidArchiveLayout {
+                        detail: format!("{} is missing archive_layout", entry.id),
+                    }
+                })?;
+                validate_archive_entry(entry, archive)?;
             }
             if let Some(spatial) = &entry.spatial_layout {
                 if spatial.kind != SPATIAL_LAYOUT_KIND {
@@ -310,10 +513,12 @@ impl CatalogDocument {
                     kind: entry.grid.kind.clone(),
                 });
             }
-            let max_horizon = entry.cycles.values().copied().max().unwrap_or(0);
-            let [start, end] = entry.default_window_h;
-            if entry.cycles.is_empty() || start > end || end > max_horizon {
-                return Err(CatalogValidationError::WindowOutsideHorizons { start, end });
+            if entry.layout.kind == "data_run" {
+                let max_horizon = entry.cycles.values().copied().max().unwrap_or(0);
+                let [start, end] = entry.default_window_h;
+                if entry.cycles.is_empty() || start > end || end > max_horizon {
+                    return Err(CatalogValidationError::WindowOutsideHorizons { start, end });
+                }
             }
         }
         Ok(Self {

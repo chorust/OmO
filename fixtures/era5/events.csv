@@ -1,0 +1,8 @@
+event_id,year,season,class,value
+E-2010,2010,DJF,El Nino,1.0
+E-2012,2012,DJF,El Nino,1.2
+E-2015,2015,DJF,El Nino,1.4
+E-2015-copy,2015,DJF,El Nino,1.4
+E-2018,2018,DJF,La Nina,-0.6
+E-2020,2020,JJA,El Nino,0.8
+E-2022,2022,JJA,La Nina,-0.9

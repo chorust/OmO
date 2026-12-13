@@ -5,6 +5,9 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+test-fault-injection = ["omo-engine/test-fault-injection"]
+
 [dependencies]
 clap.workspace = true
 omo-engine = { path = "../omo-engine" }
@@ -29,3 +32,7 @@ path = "src/bin/omo-probe.rs"
 [[bin]]
 name = "omo-series-spike"
 path = "src/bin/omo-series-spike.rs"
+
+[[bin]]
+name = "omo-archive"
+path = "src/bin/omo-archive.rs"

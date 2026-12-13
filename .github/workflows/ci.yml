@@ -65,3 +65,7 @@ jobs:
       - name: Verify M2 map smoke test (field, 4 tiles, readout, composite PNG; skipped(network) is never a pass)
         if: matrix.duckomo_platform != ''
         run: python3 scripts/ci-verify-map.py
+      - name: Verify Feature 004 archive and spatial smoke
+        if: matrix.duckomo_platform != ''
+        timeout-minutes: 30
+        run: python3 scripts/ci-verify-era5.py --worker target/debug/omo-worker

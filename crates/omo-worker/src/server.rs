@@ -65,7 +65,7 @@ impl From<&str> for BackendError {
 #[derive(Clone)]
 pub struct StageReporter {
     stage: Arc<Mutex<&'static str>>,
-    emit: Arc<dyn Fn(&'static str) + Send + Sync>,
+    emit: Arc<dyn Fn(&'static str, Value) + Send + Sync>,
 }
 
 impl StageReporter {
@@ -73,7 +73,13 @@ impl StageReporter {
         if let Ok(mut guard) = self.stage.lock() {
             *guard = stage;
         }
-        (self.emit)(stage);
+        (self.emit)(stage, Value::Null);
+    }
+    pub fn set_details(&self, stage: &'static str, details: Value) {
+        if let Ok(mut guard) = self.stage.lock() {
+            *guard = stage;
+        }
+        (self.emit)(stage, details);
     }
 }
 
@@ -115,6 +121,18 @@ pub trait WorkerBackend: Send + 'static {
     }
     fn map_layer_probe(&mut self, _body: &Value) -> Result<Value, BackendError> {
         Err("map_layer_probe is unavailable".into())
+    }
+    fn archive_plan(&mut self, _body: &Value) -> Result<Value, BackendError> {
+        Err("archive_plan is unavailable".into())
+    }
+    fn archive_materialize(&mut self, _body: &Value) -> Result<Value, BackendError> {
+        Err("archive_materialize is unavailable".into())
+    }
+    fn snapshot_operation(&mut self, _kind: &str, _body: &Value) -> Result<Value, BackendError> {
+        Err("snapshot operation is unavailable".into())
+    }
+    fn spatial_operation(&mut self, _kind: &str, _body: &Value) -> Result<Value, BackendError> {
+        Err("spatial operation is unavailable".into())
     }
     fn interrupt(&mut self, request_id: u64) -> Result<(), String>;
     fn ensure_spatial(&mut self) -> Result<Value, String>;
@@ -214,7 +232,21 @@ where
                     Ok(payload)
                         if matches!(
                             request.kind.as_str(),
-                            "catalog_check" | "resolve_run" | "series" | "sql_session"
+                            "catalog_check"
+                                | "resolve_run"
+                                | "series"
+                                | "sql_session"
+                                | "archive_plan"
+                                | "archive_materialize"
+                                | "snapshot_list"
+                                | "snapshot_inspect"
+                                | "snapshot_verify"
+                                | "snapshot_export"
+                                | "snapshot_gc"
+                                | "snapshot_query"
+                                | "spatial_aggregate"
+                                | "aux_register"
+                                | "event_composite"
                         ) || is_map_request(&request.kind) =>
                     {
                         let mut body = match payload {
@@ -334,7 +366,7 @@ where
                             json!(format!("{}-{}", request.job_id, request.request_id)),
                         );
                     }
-                    if request.kind == "export" {
+                    if request.kind == "export" || is_feature_004_request(&request.kind) {
                         object.insert("request_id".into(), json!(request.request_id));
                     }
                 }
@@ -369,6 +401,15 @@ where
                         "map_render_tiles" => engine.map_render_tiles(&body),
                         "map_inspect" => engine.map_inspect(&body),
                         "map_layer_probe" => engine.map_layer_probe(&body),
+                        "archive_plan" => engine.archive_plan(&body),
+                        "archive_materialize" => engine.archive_materialize(&body),
+                        "snapshot_list" | "snapshot_inspect" | "snapshot_verify"
+                        | "snapshot_export" | "snapshot_gc" | "snapshot_query" => {
+                            engine.snapshot_operation(&task_kind, &body)
+                        }
+                        "spatial_aggregate" | "aux_register" | "event_composite" => {
+                            engine.spatial_operation(&task_kind, &body)
+                        }
                         _ => engine.query(&body),
                     };
                     engine.set_stage_reporter(None);
@@ -453,16 +494,58 @@ where
 fn is_map_request(kind: &str) -> bool {
     matches!(
         kind,
-        "map_load_field" | "map_render_tiles" | "map_inspect" | "map_layer_probe"
+        "map_load_field"
+            | "map_render_tiles"
+            | "map_inspect"
+            | "map_layer_probe"
+            | "archive_plan"
+            | "archive_materialize"
+            | "snapshot_list"
+            | "snapshot_inspect"
+            | "snapshot_verify"
+            | "snapshot_export"
+            | "snapshot_gc"
+            | "snapshot_query"
+            | "spatial_aggregate"
+            | "aux_register"
+            | "event_composite"
     )
 }
 
 /// Requests that occupy the single worker task slot.
+fn is_feature_004_request(kind: &str) -> bool {
+    matches!(
+        kind,
+        "archive_plan"
+            | "archive_materialize"
+            | "snapshot_list"
+            | "snapshot_inspect"
+            | "snapshot_verify"
+            | "snapshot_export"
+            | "snapshot_gc"
+            | "snapshot_query"
+            | "spatial_aggregate"
+            | "aux_register"
+            | "event_composite"
+    )
+}
+
 fn is_task_request(kind: &str) -> bool {
     matches!(
         kind,
         "query"
             | "export"
+            | "archive_plan"
+            | "archive_materialize"
+            | "snapshot_list"
+            | "snapshot_inspect"
+            | "snapshot_verify"
+            | "snapshot_export"
+            | "snapshot_gc"
+            | "snapshot_query"
+            | "spatial_aggregate"
+            | "aux_register"
+            | "event_composite"
             | "series_plan"
             | "catalog_check"
             | "resolve_run"
@@ -571,26 +654,28 @@ impl ProgressEmitter {
         let emit_stdout = Arc::clone(&stdout);
         let emit_request = request.clone();
         let emit_seq = Arc::clone(&sequence);
-        let emit_fn: Arc<dyn Fn(&'static str) + Send + Sync> = Arc::new(move |stage_name| {
-            let seq = emit_seq.fetch_add(1, Ordering::Relaxed).saturating_add(1);
-            let event = Envelope::new(
-                emit_request.worker_generation,
-                emit_request.job_id,
-                emit_request.request_id,
-                "progress",
-                json!({
-                    "request_id": emit_request.request_id,
-                    "stage": stage_name,
-                    "elapsed_ms": started.elapsed().as_millis() as u64,
-                    "sequence": seq,
-                }),
-            );
-            if let Ok(bytes) = serde_json::to_vec(&event)
-                && let Ok(mut writer) = emit_stdout.lock()
-            {
-                let _ = write_frame(&mut *writer, &bytes);
-            }
-        });
+        let emit_fn: Arc<dyn Fn(&'static str, Value) + Send + Sync> =
+            Arc::new(move |stage_name, details| {
+                let seq = emit_seq.fetch_add(1, Ordering::Relaxed).saturating_add(1);
+                let event = Envelope::new(
+                    emit_request.worker_generation,
+                    emit_request.job_id,
+                    emit_request.request_id,
+                    "progress",
+                    json!({
+                        "request_id": emit_request.request_id,
+                        "stage": stage_name,
+                        "elapsed_ms": started.elapsed().as_millis() as u64,
+                        "sequence": seq,
+                        "details": details,
+                    }),
+                );
+                if let Ok(bytes) = serde_json::to_vec(&event)
+                    && let Ok(mut writer) = emit_stdout.lock()
+                {
+                    let _ = write_frame(&mut *writer, &bytes);
+                }
+            });
         let reporter = StageReporter {
             stage: Arc::clone(&stage),
             emit: Arc::clone(&emit_fn),
@@ -677,12 +762,14 @@ mod tests {
 
     struct TestBackend {
         cancelled: Arc<AtomicBool>,
+        spatial_available: bool,
     }
 
     impl Default for TestBackend {
         fn default() -> Self {
             Self {
                 cancelled: Arc::new(AtomicBool::new(false)),
+                spatial_available: false,
             }
         }
     }
@@ -731,8 +818,31 @@ mod tests {
             }
         }
 
+        fn archive_plan(&mut self, body: &Value) -> Result<Value, BackendError> {
+            Ok(json!({"request_id":body["request_id"],"plan":{"budget_check":{"kind":"pass"}}}))
+        }
+
+        fn archive_materialize(&mut self, body: &Value) -> Result<Value, BackendError> {
+            if body.get("reject").and_then(Value::as_bool) == Some(true) {
+                return Err(BackendError::typed(
+                    FailKind::BudgetExceeded("test budget".into()),
+                    "test budget",
+                ));
+            }
+            Ok(
+                json!({"request_id":body["request_id"].to_string(),"catalog_entry_id":body["catalog_entry_id"],"cache_hit":false,"snapshot":{"snapshot_id":"snap-test"}}),
+            )
+        }
+
         fn export(&mut self, _body: &Value) -> Result<Value, BackendError> {
             Err("overwrite confirmation is required".into())
+        }
+
+        fn spatial_operation(&mut self, kind: &str, body: &Value) -> Result<Value, BackendError> {
+            if body.get("geometry_invalid").and_then(Value::as_bool) == Some(true) {
+                return Err("invalid polygon geometry".into());
+            }
+            Ok(json!({"operation":kind,"input":body}))
         }
 
         fn interrupt(&mut self, _request_id: u64) -> Result<(), String> {
@@ -740,7 +850,11 @@ mod tests {
         }
 
         fn ensure_spatial(&mut self) -> Result<Value, String> {
-            Err("spatial extension missing".into())
+            if self.spatial_available {
+                Ok(json!({"available":true}))
+            } else {
+                Err("spatial extension missing".into())
+            }
         }
     }
 
@@ -759,6 +873,261 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn feature_004_worker_dispatch_injects_envelope_request_id_into_typed_result() {
+        let mut input = Vec::new();
+        input.extend(encode(Envelope::new(1, 0, 1, "hello", json!({}))));
+        input.extend(encode(Envelope::new(
+            1,
+            7,
+            42,
+            "archive_plan",
+            json!({"progress_hz":0}),
+        )));
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        writer.write_all(&input).unwrap();
+        let stdout = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let shared = Arc::clone(&stdout);
+        let handle = thread::spawn(move || {
+            let mut stderr = Vec::new();
+            serve(reader, shared, &mut stderr, TestBackend::default()).unwrap()
+        });
+        for _ in 0..100 {
+            if decode_all(&stdout.lock().unwrap())
+                .iter()
+                .any(|e| e.request_id == 42)
+            {
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        writer
+            .write_all(&encode(Envelope::new(1, 0, 43, "shutdown", json!({}))))
+            .unwrap();
+        assert_eq!(handle.join().unwrap(), WorkerExit::Shutdown);
+        let event = decode_all(&stdout.lock().unwrap())
+            .into_iter()
+            .find(|e| e.request_id == 42)
+            .unwrap();
+        assert_eq!(event.body["request_id"], 42);
+        assert_eq!(event.body["plan"]["budget_check"]["kind"], "pass");
+    }
+
+    #[test]
+    fn rejects_stale_generation_requests_with_a_typed_protocol_failure() {
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        let stdout = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let shared = Arc::clone(&stdout);
+        let handle = thread::spawn(move || {
+            let mut stderr = Vec::new();
+            serve(reader, shared, &mut stderr, TestBackend::default()).unwrap()
+        });
+        let wait_for = |request_id: u64| {
+            for _ in 0..200 {
+                if decode_all(&stdout.lock().unwrap())
+                    .iter()
+                    .any(|event| event.request_id == request_id)
+                {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            panic!("timed out waiting for request {request_id}");
+        };
+        writer
+            .write_all(&encode(Envelope::new(1, 0, 1, "hello", json!({}))))
+            .unwrap();
+        wait_for(1);
+        writer
+            .write_all(&encode(Envelope::new(
+                2,
+                7,
+                42,
+                "query",
+                json!({"progress_hz":0}),
+            )))
+            .unwrap();
+        wait_for(42);
+        writer
+            .write_all(&encode(Envelope::new(1, 0, 43, "shutdown", json!({}))))
+            .unwrap();
+        assert_eq!(handle.join().unwrap(), WorkerExit::Shutdown);
+        let failure = decode_all(&stdout.lock().unwrap())
+            .into_iter()
+            .find(|event| event.request_id == 42)
+            .unwrap();
+        assert_eq!(failure.kind, "failed");
+        assert!(
+            failure.body["message"]
+                .as_str()
+                .unwrap()
+                .contains("worker generation mismatch")
+        );
+    }
+
+    #[test]
+    fn feature_004_archive_plan_and_materialize_keep_framing_typed_results_and_failures() {
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        let stdout = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let shared = Arc::clone(&stdout);
+        let handle = thread::spawn(move || {
+            let mut stderr = Vec::new();
+            serve(reader, shared, &mut stderr, TestBackend::default()).unwrap()
+        });
+        let wait_for = |request_id: u64| {
+            for _ in 0..200 {
+                if decode_all(&stdout.lock().unwrap())
+                    .iter()
+                    .any(|e| e.request_id == request_id)
+                {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            panic!("timed out waiting for request {request_id}");
+        };
+        writer
+            .write_all(&encode(Envelope::new(1, 0, 1, "hello", json!({}))))
+            .unwrap();
+        wait_for(1);
+        writer
+            .write_all(&encode(Envelope::new(
+                1,
+                7,
+                42,
+                "archive_plan",
+                json!({"progress_hz":0}),
+            )))
+            .unwrap();
+        wait_for(42);
+        writer
+            .write_all(&encode(Envelope::new(
+                1,
+                7,
+                43,
+                "archive_materialize",
+                json!({"catalog_entry_id":"copernicus_era5.temperature_2m","progress_hz":0}),
+            )))
+            .unwrap();
+        wait_for(43);
+        writer
+            .write_all(&encode(Envelope::new(
+                1,
+                7,
+                44,
+                "archive_materialize",
+                json!({"reject":true,"progress_hz":0}),
+            )))
+            .unwrap();
+        wait_for(44);
+        writer
+            .write_all(&encode(Envelope::new(1, 0, 45, "shutdown", json!({}))))
+            .unwrap();
+        assert_eq!(handle.join().unwrap(), WorkerExit::Shutdown);
+        let events = decode_all(&stdout.lock().unwrap());
+        let plan = events.iter().find(|e| e.request_id == 42).unwrap();
+        assert_eq!(plan.kind, "result");
+        assert_eq!(plan.body["request_id"], 42);
+        assert_eq!(plan.body["plan"]["budget_check"]["kind"], "pass");
+        let materialized = events.iter().find(|e| e.request_id == 43).unwrap();
+        assert_eq!(materialized.kind, "result");
+        assert_eq!(materialized.body["request_id"], 43);
+        assert_eq!(
+            materialized.body["catalog_entry_id"],
+            "copernicus_era5.temperature_2m"
+        );
+        assert_eq!(materialized.body["snapshot"]["snapshot_id"], "snap-test");
+        let failed = events.iter().find(|e| e.request_id == 44).unwrap();
+        assert_eq!(failed.kind, "failed");
+        assert!(matches!(
+            parse_fail_kind(&failed.body),
+            Some(FailKind::BudgetExceeded(_))
+        ));
+    }
+
+    #[test]
+    fn feature_004_spatial_endpoints_keep_framing_request_ids_and_failures() {
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        let stdout = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let shared = Arc::clone(&stdout);
+        let handle = thread::spawn(move || {
+            let mut stderr = Vec::new();
+            serve(
+                reader,
+                shared,
+                &mut stderr,
+                TestBackend {
+                    cancelled: Arc::new(AtomicBool::new(false)),
+                    spatial_available: true,
+                },
+            )
+            .unwrap()
+        });
+        let wait_for = |request_id: u64| {
+            for _ in 0..200 {
+                if decode_all(&stdout.lock().unwrap())
+                    .iter()
+                    .any(|e| e.request_id == request_id)
+                {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            panic!("timed out waiting for request {request_id}");
+        };
+        writer
+            .write_all(&encode(Envelope::new(1, 0, 1, "hello", json!({}))))
+            .unwrap();
+        wait_for(1);
+        for (request_id, kind) in [
+            (42, "spatial_aggregate"),
+            (43, "aux_register"),
+            (44, "event_composite"),
+        ] {
+            writer
+                .write_all(&encode(Envelope::new(
+                    1,
+                    7,
+                    request_id,
+                    kind,
+                    json!({"progress_hz":0}),
+                )))
+                .unwrap();
+            wait_for(request_id);
+        }
+        writer
+            .write_all(&encode(Envelope::new(
+                1,
+                7,
+                45,
+                "spatial_aggregate",
+                json!({"progress_hz":0,"geometry_invalid":true}),
+            )))
+            .unwrap();
+        wait_for(45);
+        writer
+            .write_all(&encode(Envelope::new(1, 0, 46, "shutdown", json!({}))))
+            .unwrap();
+        assert_eq!(handle.join().unwrap(), WorkerExit::Shutdown);
+        let events = decode_all(&stdout.lock().unwrap());
+        for (request_id, kind) in [
+            (42, "spatial_aggregate"),
+            (43, "aux_register"),
+            (44, "event_composite"),
+        ] {
+            let event = events.iter().find(|e| e.request_id == request_id).unwrap();
+            assert_eq!(event.kind, "result", "{event:?}");
+            assert_eq!(event.body["request_id"], request_id);
+            assert_eq!(event.body["operation"], kind);
+        }
+        let failed = events.iter().find(|e| e.request_id == 45).unwrap();
+        assert_eq!(failed.kind, "failed");
+        assert!(matches!(
+            parse_fail_kind(&failed.body),
+            Some(FailKind::Query(_))
+        ));
     }
 
     #[test]

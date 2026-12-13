@@ -1,6 +1,6 @@
 {
   "schema": "omo-catalog/1",
-  "version": "2026-11-25.1",
+  "version": "2026-12-06.1",
   "entries": [
     {
       "id": "ecmwf_ifs.temperature_2m",
@@ -38,12 +38,809 @@
         "12": 360,
         "18": 144
       },
-      "default_window_h": [0, 168],
+      "default_window_h": [
+        0,
+        168
+      ],
       "max_distance_m": 7200,
       "attribution": [
         "Weather data by Open-Meteo.com (CC BY 4.0, https://open-meteo.com/en/licence)",
         "Copyright © <run year> European Centre for Medium-Range Weather Forecasts (ECMWF). Source: www.ecmwf.int. Licence: CC BY 4.0. ECMWF does not accept any liability whatsoever for any error or omission in the data, their availability, or for any loss or damage arising from their use.",
         "Modified: nearest-point sampling and regional tile rasterisation by omobench"
+      ]
+    },
+    {
+      "id": "copernicus_era5.temperature_2m",
+      "is_default": false,
+      "product": {
+        "provider": "ECMWF / Copernicus C3S",
+        "model": "ERA5 Reanalysis",
+        "open_meteo_domain": "copernicus_era5"
+      },
+      "variable": {
+        "name": "temperature_2m",
+        "unit": "°C",
+        "label": "2 m air temperature (ERA5)"
+      },
+      "layout": {
+        "kind": "archive_om",
+        "base": "s3://openmeteo/data/copernicus_era5/"
+      },
+      "archive_layout": {
+        "static_meta_path": "static/meta.json",
+        "dimensions": [
+          "lat",
+          "lon",
+          "time"
+        ],
+        "temporal_resolution_seconds": 3600,
+        "chunk_time_length": 504,
+        "default_rollup_op": "mean",
+        "year_archive": {
+          "start_year": 1940,
+          "end_year": 2021,
+          "object": "{variable}/year_{YYYY}.om"
+        },
+        "chunk_archive": {
+          "cutover_utc": "2022-01-01T00:00:00Z",
+          "min_chunk_index": 904,
+          "object": "{variable}/chunk_{chunk_index}.om",
+          "index_pad": 0
+        }
+      },
+      "grid": {
+        "kind": "regular_latlon",
+        "duckomo_domain": "copernicus_era5",
+        "points": 1038240,
+        "nx": 1440,
+        "ny": 721,
+        "lat0": -90.0,
+        "lon0": -180.0,
+        "dlat": 0.25,
+        "dlon": 0.25
+      },
+      "max_distance_m": 20000,
+      "attribution": [
+        "Weather data by Open-Meteo.com (CC BY 4.0, https://open-meteo.com/en/licence)",
+        "Generated using Copernicus Climate Change Service information. Neither the European Commission nor ECMWF is responsible for any use that may be made of the Copernicus information or data it contains.",
+        "Modified: historical archive extraction, temporal aggregation, and spatial analysis by omobench"
+      ]
+    },
+    {
+      "id": "copernicus_era5.precipitation",
+      "is_default": false,
+      "product": {
+        "provider": "ECMWF / Copernicus C3S",
+        "model": "ERA5 Reanalysis",
+        "open_meteo_domain": "copernicus_era5"
+      },
+      "variable": {
+        "name": "precipitation",
+        "unit": "mm",
+        "label": "Precipitation (ERA5)"
+      },
+      "layout": {
+        "kind": "archive_om",
+        "base": "s3://openmeteo/data/copernicus_era5/"
+      },
+      "archive_layout": {
+        "static_meta_path": "static/meta.json",
+        "dimensions": [
+          "lat",
+          "lon",
+          "time"
+        ],
+        "temporal_resolution_seconds": 3600,
+        "chunk_time_length": 504,
+        "default_rollup_op": "sum",
+        "year_archive": {
+          "start_year": 1940,
+          "end_year": 2021,
+          "object": "{variable}/year_{YYYY}.om"
+        },
+        "chunk_archive": {
+          "cutover_utc": "2022-01-01T00:00:00Z",
+          "min_chunk_index": 904,
+          "object": "{variable}/chunk_{chunk_index}.om",
+          "index_pad": 0
+        }
+      },
+      "grid": {
+        "kind": "regular_latlon",
+        "duckomo_domain": "copernicus_era5",
+        "points": 1038240,
+        "nx": 1440,
+        "ny": 721,
+        "lat0": -90.0,
+        "lon0": -180.0,
+        "dlat": 0.25,
+        "dlon": 0.25
+      },
+      "max_distance_m": 20000,
+      "attribution": [
+        "Weather data by Open-Meteo.com (CC BY 4.0, https://open-meteo.com/en/licence)",
+        "Generated using Copernicus Climate Change Service information. Neither the European Commission nor ECMWF is responsible for any use that may be made of the Copernicus information or data it contains.",
+        "Modified: historical archive extraction, temporal aggregation, and spatial analysis by omobench"
+      ]
+    },
+    {
+      "id": "copernicus_era5.shortwave_radiation",
+      "is_default": false,
+      "product": {
+        "provider": "ECMWF / Copernicus C3S",
+        "model": "ERA5 Reanalysis",
+        "open_meteo_domain": "copernicus_era5"
+      },
+      "variable": {
+        "name": "shortwave_radiation",
+        "unit": "W/m²",
+        "label": "Shortwave radiation (ERA5)"
+      },
+      "layout": {
+        "kind": "archive_om",
+        "base": "s3://openmeteo/data/copernicus_era5/"
+      },
+      "archive_layout": {
+        "static_meta_path": "static/meta.json",
+        "dimensions": [
+          "lat",
+          "lon",
+          "time"
+        ],
+        "temporal_resolution_seconds": 3600,
+        "chunk_time_length": 504,
+        "default_rollup_op": "mean",
+        "year_archive": {
+          "start_year": 1940,
+          "end_year": 2021,
+          "object": "{variable}/year_{YYYY}.om"
+        },
+        "chunk_archive": {
+          "cutover_utc": "2022-01-01T00:00:00Z",
+          "min_chunk_index": 904,
+          "object": "{variable}/chunk_{chunk_index}.om",
+          "index_pad": 0
+        }
+      },
+      "grid": {
+        "kind": "regular_latlon",
+        "duckomo_domain": "copernicus_era5",
+        "points": 1038240,
+        "nx": 1440,
+        "ny": 721,
+        "lat0": -90.0,
+        "lon0": -180.0,
+        "dlat": 0.25,
+        "dlon": 0.25
+      },
+      "max_distance_m": 20000,
+      "attribution": [
+        "Weather data by Open-Meteo.com (CC BY 4.0, https://open-meteo.com/en/licence)",
+        "Generated using Copernicus Climate Change Service information. Neither the European Commission nor ECMWF is responsible for any use that may be made of the Copernicus information or data it contains.",
+        "Modified: historical archive extraction, temporal aggregation, and spatial analysis by omobench"
+      ]
+    },
+    {
+      "id": "copernicus_era5.direct_radiation",
+      "is_default": false,
+      "product": {
+        "provider": "ECMWF / Copernicus C3S",
+        "model": "ERA5 Reanalysis",
+        "open_meteo_domain": "copernicus_era5"
+      },
+      "variable": {
+        "name": "direct_radiation",
+        "unit": "W/m²",
+        "label": "Direct radiation (ERA5)"
+      },
+      "layout": {
+        "kind": "archive_om",
+        "base": "s3://openmeteo/data/copernicus_era5/"
+      },
+      "archive_layout": {
+        "static_meta_path": "static/meta.json",
+        "dimensions": [
+          "lat",
+          "lon",
+          "time"
+        ],
+        "temporal_resolution_seconds": 3600,
+        "chunk_time_length": 504,
+        "default_rollup_op": "mean",
+        "year_archive": {
+          "start_year": 1940,
+          "end_year": 2021,
+          "object": "{variable}/year_{YYYY}.om"
+        },
+        "chunk_archive": {
+          "cutover_utc": "2022-01-01T00:00:00Z",
+          "min_chunk_index": 904,
+          "object": "{variable}/chunk_{chunk_index}.om",
+          "index_pad": 0
+        }
+      },
+      "grid": {
+        "kind": "regular_latlon",
+        "duckomo_domain": "copernicus_era5",
+        "points": 1038240,
+        "nx": 1440,
+        "ny": 721,
+        "lat0": -90.0,
+        "lon0": -180.0,
+        "dlat": 0.25,
+        "dlon": 0.25
+      },
+      "max_distance_m": 20000,
+      "attribution": [
+        "Weather data by Open-Meteo.com (CC BY 4.0, https://open-meteo.com/en/licence)",
+        "Generated using Copernicus Climate Change Service information. Neither the European Commission nor ECMWF is responsible for any use that may be made of the Copernicus information or data it contains.",
+        "Modified: historical archive extraction, temporal aggregation, and spatial analysis by omobench"
+      ]
+    },
+    {
+      "id": "copernicus_era5.cloud_cover",
+      "is_default": false,
+      "product": {
+        "provider": "ECMWF / Copernicus C3S",
+        "model": "ERA5 Reanalysis",
+        "open_meteo_domain": "copernicus_era5"
+      },
+      "variable": {
+        "name": "cloud_cover",
+        "unit": "%",
+        "label": "Cloud cover (ERA5)"
+      },
+      "layout": {
+        "kind": "archive_om",
+        "base": "s3://openmeteo/data/copernicus_era5/"
+      },
+      "archive_layout": {
+        "static_meta_path": "static/meta.json",
+        "dimensions": [
+          "lat",
+          "lon",
+          "time"
+        ],
+        "temporal_resolution_seconds": 3600,
+        "chunk_time_length": 504,
+        "default_rollup_op": "mean",
+        "year_archive": {
+          "start_year": 1940,
+          "end_year": 2021,
+          "object": "{variable}/year_{YYYY}.om"
+        },
+        "chunk_archive": {
+          "cutover_utc": "2022-01-01T00:00:00Z",
+          "min_chunk_index": 904,
+          "object": "{variable}/chunk_{chunk_index}.om",
+          "index_pad": 0
+        }
+      },
+      "grid": {
+        "kind": "regular_latlon",
+        "duckomo_domain": "copernicus_era5",
+        "points": 1038240,
+        "nx": 1440,
+        "ny": 721,
+        "lat0": -90.0,
+        "lon0": -180.0,
+        "dlat": 0.25,
+        "dlon": 0.25
+      },
+      "max_distance_m": 20000,
+      "attribution": [
+        "Weather data by Open-Meteo.com (CC BY 4.0, https://open-meteo.com/en/licence)",
+        "Generated using Copernicus Climate Change Service information. Neither the European Commission nor ECMWF is responsible for any use that may be made of the Copernicus information or data it contains.",
+        "Modified: historical archive extraction, temporal aggregation, and spatial analysis by omobench"
+      ]
+    },
+    {
+      "id": "copernicus_era5.wind_u_component_100m",
+      "is_default": false,
+      "product": {
+        "provider": "ECMWF / Copernicus C3S",
+        "model": "ERA5 Reanalysis",
+        "open_meteo_domain": "copernicus_era5"
+      },
+      "variable": {
+        "name": "wind_u_component_100m",
+        "unit": "m/s",
+        "label": "100 m eastward wind (ERA5)"
+      },
+      "layout": {
+        "kind": "archive_om",
+        "base": "s3://openmeteo/data/copernicus_era5/"
+      },
+      "archive_layout": {
+        "static_meta_path": "static/meta.json",
+        "dimensions": [
+          "lat",
+          "lon",
+          "time"
+        ],
+        "temporal_resolution_seconds": 3600,
+        "chunk_time_length": 504,
+        "default_rollup_op": "mean",
+        "year_archive": {
+          "start_year": 1940,
+          "end_year": 2021,
+          "object": "{variable}/year_{YYYY}.om"
+        },
+        "chunk_archive": {
+          "cutover_utc": "2022-01-01T00:00:00Z",
+          "min_chunk_index": 904,
+          "object": "{variable}/chunk_{chunk_index}.om",
+          "index_pad": 0
+        }
+      },
+      "grid": {
+        "kind": "regular_latlon",
+        "duckomo_domain": "copernicus_era5",
+        "points": 1038240,
+        "nx": 1440,
+        "ny": 721,
+        "lat0": -90.0,
+        "lon0": -180.0,
+        "dlat": 0.25,
+        "dlon": 0.25
+      },
+      "max_distance_m": 20000,
+      "attribution": [
+        "Weather data by Open-Meteo.com (CC BY 4.0, https://open-meteo.com/en/licence)",
+        "Generated using Copernicus Climate Change Service information. Neither the European Commission nor ECMWF is responsible for any use that may be made of the Copernicus information or data it contains.",
+        "Modified: historical archive extraction, temporal aggregation, and spatial analysis by omobench"
+      ]
+    },
+    {
+      "id": "copernicus_era5.wind_v_component_100m",
+      "is_default": false,
+      "product": {
+        "provider": "ECMWF / Copernicus C3S",
+        "model": "ERA5 Reanalysis",
+        "open_meteo_domain": "copernicus_era5"
+      },
+      "variable": {
+        "name": "wind_v_component_100m",
+        "unit": "m/s",
+        "label": "100 m northward wind (ERA5)"
+      },
+      "layout": {
+        "kind": "archive_om",
+        "base": "s3://openmeteo/data/copernicus_era5/"
+      },
+      "archive_layout": {
+        "static_meta_path": "static/meta.json",
+        "dimensions": [
+          "lat",
+          "lon",
+          "time"
+        ],
+        "temporal_resolution_seconds": 3600,
+        "chunk_time_length": 504,
+        "default_rollup_op": "mean",
+        "year_archive": {
+          "start_year": 1940,
+          "end_year": 2021,
+          "object": "{variable}/year_{YYYY}.om"
+        },
+        "chunk_archive": {
+          "cutover_utc": "2022-01-01T00:00:00Z",
+          "min_chunk_index": 904,
+          "object": "{variable}/chunk_{chunk_index}.om",
+          "index_pad": 0
+        }
+      },
+      "grid": {
+        "kind": "regular_latlon",
+        "duckomo_domain": "copernicus_era5",
+        "points": 1038240,
+        "nx": 1440,
+        "ny": 721,
+        "lat0": -90.0,
+        "lon0": -180.0,
+        "dlat": 0.25,
+        "dlon": 0.25
+      },
+      "max_distance_m": 20000,
+      "attribution": [
+        "Weather data by Open-Meteo.com (CC BY 4.0, https://open-meteo.com/en/licence)",
+        "Generated using Copernicus Climate Change Service information. Neither the European Commission nor ECMWF is responsible for any use that may be made of the Copernicus information or data it contains.",
+        "Modified: historical archive extraction, temporal aggregation, and spatial analysis by omobench"
+      ]
+    },
+    {
+      "id": "copernicus_era5.wind_u_component_10m",
+      "is_default": false,
+      "product": {
+        "provider": "ECMWF / Copernicus C3S",
+        "model": "ERA5 Reanalysis",
+        "open_meteo_domain": "copernicus_era5"
+      },
+      "variable": {
+        "name": "wind_u_component_10m",
+        "unit": "m/s",
+        "label": "10 m eastward wind (ERA5)"
+      },
+      "layout": {
+        "kind": "archive_om",
+        "base": "s3://openmeteo/data/copernicus_era5/"
+      },
+      "archive_layout": {
+        "static_meta_path": "static/meta.json",
+        "dimensions": [
+          "lat",
+          "lon",
+          "time"
+        ],
+        "temporal_resolution_seconds": 3600,
+        "chunk_time_length": 504,
+        "default_rollup_op": "mean",
+        "year_archive": {
+          "start_year": 1940,
+          "end_year": 2021,
+          "object": "{variable}/year_{YYYY}.om"
+        },
+        "chunk_archive": {
+          "cutover_utc": "2022-01-01T00:00:00Z",
+          "min_chunk_index": 904,
+          "object": "{variable}/chunk_{chunk_index}.om",
+          "index_pad": 0
+        }
+      },
+      "grid": {
+        "kind": "regular_latlon",
+        "duckomo_domain": "copernicus_era5",
+        "points": 1038240,
+        "nx": 1440,
+        "ny": 721,
+        "lat0": -90.0,
+        "lon0": -180.0,
+        "dlat": 0.25,
+        "dlon": 0.25
+      },
+      "max_distance_m": 20000,
+      "attribution": [
+        "Weather data by Open-Meteo.com (CC BY 4.0, https://open-meteo.com/en/licence)",
+        "Generated using Copernicus Climate Change Service information. Neither the European Commission nor ECMWF is responsible for any use that may be made of the Copernicus information or data it contains.",
+        "Modified: historical archive extraction, temporal aggregation, and spatial analysis by omobench"
+      ]
+    },
+    {
+      "id": "copernicus_era5.wind_v_component_10m",
+      "is_default": false,
+      "product": {
+        "provider": "ECMWF / Copernicus C3S",
+        "model": "ERA5 Reanalysis",
+        "open_meteo_domain": "copernicus_era5"
+      },
+      "variable": {
+        "name": "wind_v_component_10m",
+        "unit": "m/s",
+        "label": "10 m northward wind (ERA5)"
+      },
+      "layout": {
+        "kind": "archive_om",
+        "base": "s3://openmeteo/data/copernicus_era5/"
+      },
+      "archive_layout": {
+        "static_meta_path": "static/meta.json",
+        "dimensions": [
+          "lat",
+          "lon",
+          "time"
+        ],
+        "temporal_resolution_seconds": 3600,
+        "chunk_time_length": 504,
+        "default_rollup_op": "mean",
+        "year_archive": {
+          "start_year": 1940,
+          "end_year": 2021,
+          "object": "{variable}/year_{YYYY}.om"
+        },
+        "chunk_archive": {
+          "cutover_utc": "2022-01-01T00:00:00Z",
+          "min_chunk_index": 904,
+          "object": "{variable}/chunk_{chunk_index}.om",
+          "index_pad": 0
+        }
+      },
+      "grid": {
+        "kind": "regular_latlon",
+        "duckomo_domain": "copernicus_era5",
+        "points": 1038240,
+        "nx": 1440,
+        "ny": 721,
+        "lat0": -90.0,
+        "lon0": -180.0,
+        "dlat": 0.25,
+        "dlon": 0.25
+      },
+      "max_distance_m": 20000,
+      "attribution": [
+        "Weather data by Open-Meteo.com (CC BY 4.0, https://open-meteo.com/en/licence)",
+        "Generated using Copernicus Climate Change Service information. Neither the European Commission nor ECMWF is responsible for any use that may be made of the Copernicus information or data it contains.",
+        "Modified: historical archive extraction, temporal aggregation, and spatial analysis by omobench"
+      ]
+    },
+    {
+      "id": "copernicus_era5.snowfall_water_equivalent",
+      "is_default": false,
+      "product": {
+        "provider": "ECMWF / Copernicus C3S",
+        "model": "ERA5 Reanalysis",
+        "open_meteo_domain": "copernicus_era5"
+      },
+      "variable": {
+        "name": "snowfall_water_equivalent",
+        "unit": "mm",
+        "label": "Snowfall water equivalent (ERA5)"
+      },
+      "layout": {
+        "kind": "archive_om",
+        "base": "s3://openmeteo/data/copernicus_era5/"
+      },
+      "archive_layout": {
+        "static_meta_path": "static/meta.json",
+        "dimensions": [
+          "lat",
+          "lon",
+          "time"
+        ],
+        "temporal_resolution_seconds": 3600,
+        "chunk_time_length": 504,
+        "default_rollup_op": "sum",
+        "year_archive": {
+          "start_year": 1940,
+          "end_year": 2021,
+          "object": "{variable}/year_{YYYY}.om"
+        },
+        "chunk_archive": {
+          "cutover_utc": "2022-01-01T00:00:00Z",
+          "min_chunk_index": 904,
+          "object": "{variable}/chunk_{chunk_index}.om",
+          "index_pad": 0
+        }
+      },
+      "grid": {
+        "kind": "regular_latlon",
+        "duckomo_domain": "copernicus_era5",
+        "points": 1038240,
+        "nx": 1440,
+        "ny": 721,
+        "lat0": -90.0,
+        "lon0": -180.0,
+        "dlat": 0.25,
+        "dlon": 0.25
+      },
+      "max_distance_m": 20000,
+      "attribution": [
+        "Weather data by Open-Meteo.com (CC BY 4.0, https://open-meteo.com/en/licence)",
+        "Generated using Copernicus Climate Change Service information. Neither the European Commission nor ECMWF is responsible for any use that may be made of the Copernicus information or data it contains.",
+        "Modified: historical archive extraction, temporal aggregation, and spatial analysis by omobench"
+      ]
+    },
+    {
+      "id": "copernicus_era5.pressure_msl",
+      "is_default": false,
+      "product": {
+        "provider": "ECMWF / Copernicus C3S",
+        "model": "ERA5 Reanalysis",
+        "open_meteo_domain": "copernicus_era5"
+      },
+      "variable": {
+        "name": "pressure_msl",
+        "unit": "hPa",
+        "label": "Mean sea-level pressure (ERA5)"
+      },
+      "layout": {
+        "kind": "archive_om",
+        "base": "s3://openmeteo/data/copernicus_era5/"
+      },
+      "archive_layout": {
+        "static_meta_path": "static/meta.json",
+        "dimensions": [
+          "lat",
+          "lon",
+          "time"
+        ],
+        "temporal_resolution_seconds": 3600,
+        "chunk_time_length": 504,
+        "default_rollup_op": "mean",
+        "year_archive": {
+          "start_year": 1940,
+          "end_year": 2021,
+          "object": "{variable}/year_{YYYY}.om"
+        },
+        "chunk_archive": {
+          "cutover_utc": "2022-01-01T00:00:00Z",
+          "min_chunk_index": 904,
+          "object": "{variable}/chunk_{chunk_index}.om",
+          "index_pad": 0
+        }
+      },
+      "grid": {
+        "kind": "regular_latlon",
+        "duckomo_domain": "copernicus_era5",
+        "points": 1038240,
+        "nx": 1440,
+        "ny": 721,
+        "lat0": -90.0,
+        "lon0": -180.0,
+        "dlat": 0.25,
+        "dlon": 0.25
+      },
+      "max_distance_m": 20000,
+      "attribution": [
+        "Weather data by Open-Meteo.com (CC BY 4.0, https://open-meteo.com/en/licence)",
+        "Generated using Copernicus Climate Change Service information. Neither the European Commission nor ECMWF is responsible for any use that may be made of the Copernicus information or data it contains.",
+        "Modified: historical archive extraction, temporal aggregation, and spatial analysis by omobench"
+      ]
+    },
+    {
+      "id": "copernicus_era5.sea_surface_temperature",
+      "is_default": false,
+      "product": {
+        "provider": "ECMWF / Copernicus C3S",
+        "model": "ERA5 Reanalysis",
+        "open_meteo_domain": "copernicus_era5"
+      },
+      "variable": {
+        "name": "sea_surface_temperature",
+        "unit": "°C",
+        "label": "Sea-surface temperature (ERA5)"
+      },
+      "layout": {
+        "kind": "archive_om",
+        "base": "s3://openmeteo/data/copernicus_era5/"
+      },
+      "archive_layout": {
+        "static_meta_path": "static/meta.json",
+        "dimensions": [
+          "lat",
+          "lon",
+          "time"
+        ],
+        "temporal_resolution_seconds": 3600,
+        "chunk_time_length": 504,
+        "default_rollup_op": "mean",
+        "year_archive": null,
+        "chunk_archive": {
+          "cutover_utc": "2025-04-24T00:00:00Z",
+          "min_chunk_index": 962,
+          "object": "{variable}/chunk_{chunk_index}.om",
+          "index_pad": 0
+        }
+      },
+      "grid": {
+        "kind": "regular_latlon",
+        "duckomo_domain": "copernicus_era5",
+        "points": 1038240,
+        "nx": 1440,
+        "ny": 721,
+        "lat0": -90.0,
+        "lon0": -180.0,
+        "dlat": 0.25,
+        "dlon": 0.25
+      },
+      "max_distance_m": 20000,
+      "attribution": [
+        "Weather data by Open-Meteo.com (CC BY 4.0, https://open-meteo.com/en/licence)",
+        "Generated using Copernicus Climate Change Service information. Neither the European Commission nor ECMWF is responsible for any use that may be made of the Copernicus information or data it contains.",
+        "Modified: historical archive extraction, temporal aggregation, and spatial analysis by omobench"
+      ]
+    },
+    {
+      "id": "copernicus_era5_land.temperature_2m",
+      "is_default": false,
+      "product": {
+        "provider": "ECMWF / Copernicus C3S",
+        "model": "ERA5-Land Reanalysis",
+        "open_meteo_domain": "copernicus_era5_land"
+      },
+      "variable": {
+        "name": "temperature_2m",
+        "unit": "°C",
+        "label": "2 m air temperature (ERA5-Land)"
+      },
+      "layout": {
+        "kind": "archive_om",
+        "base": "s3://openmeteo/data/copernicus_era5_land/"
+      },
+      "archive_layout": {
+        "static_meta_path": "static/meta.json",
+        "dimensions": [
+          "lat",
+          "lon",
+          "time"
+        ],
+        "temporal_resolution_seconds": 3600,
+        "chunk_time_length": 504,
+        "default_rollup_op": "mean",
+        "year_archive": {
+          "start_year": 1950,
+          "end_year": 2021,
+          "object": "{variable}/year_{YYYY}.om"
+        },
+        "chunk_archive": {
+          "cutover_utc": "2022-01-01T00:00:00Z",
+          "min_chunk_index": 904,
+          "object": "{variable}/chunk_{chunk_index}.om",
+          "index_pad": 0
+        }
+      },
+      "grid": {
+        "kind": "regular_latlon",
+        "duckomo_domain": "copernicus_era5_land",
+        "points": 6483600,
+        "nx": 3600,
+        "ny": 1801,
+        "lat0": -90.0,
+        "lon0": -180.0,
+        "dlat": 0.1,
+        "dlon": 0.1
+      },
+      "max_distance_m": 20000,
+      "attribution": [
+        "Weather data by Open-Meteo.com (CC BY 4.0, https://open-meteo.com/en/licence)",
+        "Generated using Copernicus Climate Change Service information. Neither the European Commission nor ECMWF is responsible for any use that may be made of the Copernicus information or data it contains.",
+        "Modified: historical archive extraction, temporal aggregation, and spatial analysis by omobench"
+      ]
+    },
+    {
+      "id": "copernicus_era5_ocean.wave_height",
+      "is_default": false,
+      "product": {
+        "provider": "ECMWF / Copernicus C3S",
+        "model": "ERA5-Ocean Reanalysis",
+        "open_meteo_domain": "copernicus_era5_ocean"
+      },
+      "variable": {
+        "name": "wave_height",
+        "unit": "m",
+        "label": "Wave height (ERA5-Ocean)"
+      },
+      "layout": {
+        "kind": "archive_om",
+        "base": "s3://openmeteo/data/copernicus_era5_ocean/"
+      },
+      "archive_layout": {
+        "static_meta_path": "static/meta.json",
+        "dimensions": [
+          "lat",
+          "lon",
+          "time"
+        ],
+        "temporal_resolution_seconds": 3600,
+        "chunk_time_length": 504,
+        "default_rollup_op": "mean",
+        "year_archive": {
+          "start_year": 1950,
+          "end_year": 2022,
+          "object": "{variable}/year_{YYYY}.om"
+        },
+        "chunk_archive": {
+          "cutover_utc": "2023-01-01T00:00:00Z",
+          "min_chunk_index": 921,
+          "object": "{variable}/chunk_{chunk_index}.om",
+          "index_pad": 0
+        }
+      },
+      "grid": {
+        "kind": "regular_latlon",
+        "duckomo_domain": "copernicus_era5_ocean",
+        "points": 259920,
+        "nx": 720,
+        "ny": 361,
+        "lat0": -90.0,
+        "lon0": -180.0,
+        "dlat": 0.5,
+        "dlon": 0.5
+      },
+      "max_distance_m": 20000,
+      "attribution": [
+        "Weather data by Open-Meteo.com (CC BY 4.0, https://open-meteo.com/en/licence)",
+        "Generated using Copernicus Climate Change Service information. Neither the European Commission nor ECMWF is responsible for any use that may be made of the Copernicus information or data it contains.",
+        "Modified: historical archive extraction, temporal aggregation, and spatial analysis by omobench"
       ]
     }
   ]

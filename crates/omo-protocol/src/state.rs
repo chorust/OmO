@@ -36,6 +36,16 @@ pub enum FailKind {
     ValidTimeUnavailable,
     /// A map layer failed validation or decoding (M2).
     InvalidLayer,
+    /// The requested archive time window is outside its declared or probed coverage.
+    CoverageUnavailable(String),
+    /// A preflight or runtime read/output budget was exceeded.
+    BudgetExceeded(String),
+    /// A polygon boundary failed CRS, bounds, type, identity, or validity checks.
+    InvalidGeometry(String),
+    /// A requested materialized snapshot does not exist.
+    SnapshotNotFound(String),
+    /// A committed snapshot or its sidecar failed integrity checks.
+    SnapshotCorrupt(String),
 }
 
 impl FailKind {

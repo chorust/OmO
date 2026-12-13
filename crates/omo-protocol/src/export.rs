@@ -1,4 +1,6 @@
-//! Shared export transaction constants and path helpers.
+//! Shared export transaction constants, recovery, and path helpers.
+
+pub mod recovery;
 
 use std::path::{Path, PathBuf};
 
@@ -12,10 +14,15 @@ pub const SIDECAR_SCHEMA_V2: &str = "omo-export-sidecar/2";
 
 /// M2 composite map PNG export provenance sidecar schema.
 pub const SIDECAR_SCHEMA_V3: &str = "omo-export-sidecar/3";
+/// Materialized snapshot sidecar schema (feature 004).
+pub const SNAPSHOT_SIDECAR_SCHEMA: &str = "omo-snapshot-sidecar/1";
 
-/// Return true if `schema` is a supported export sidecar schema (`/1`, `/2`, or `/3`).
+/// Return true if `schema` is a supported export or snapshot sidecar schema.
 pub fn is_supported_sidecar_schema(schema: &str) -> bool {
-    schema == SIDECAR_SCHEMA || schema == SIDECAR_SCHEMA_V2 || schema == SIDECAR_SCHEMA_V3
+    schema == SIDECAR_SCHEMA
+        || schema == SIDECAR_SCHEMA_V2
+        || schema == SIDECAR_SCHEMA_V3
+        || schema == SNAPSHOT_SIDECAR_SCHEMA
 }
 
 /// Filename suffix appended to an export target to name its provenance sidecar.

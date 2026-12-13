@@ -1,0 +1,4188 @@
+{
+  "classes": {
+    "byte_budget": [
+      {
+        "elapsed_ms": 4958.542334847152,
+        "expected": "budget",
+        "failure": "{\"kind\": {\"detail\": \"max_remote_bytes: observed 17664, allowed 1\", \"kind\": \"budget_exceeded\"}, \"message\": \"max_remote_bytes: observed 17664, allowed 1\", \"request_id\": 2}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 0,
+              "objects_completed": 0,
+              "remote_bytes": 0,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": true,
+              "file_interface_bytes": 17664,
+              "objects_completed": 1,
+              "objects_planned": 2,
+              "remote_bytes": 17664,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          }
+        ],
+        "status": "pass"
+      },
+      {
+        "elapsed_ms": 4960.0032242015,
+        "expected": "budget",
+        "failure": "{\"kind\": {\"detail\": \"max_remote_bytes: observed 15596, allowed 1\", \"kind\": \"budget_exceeded\"}, \"message\": \"max_remote_bytes: observed 15596, allowed 1\", \"request_id\": 3}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 0,
+              "objects_completed": 0,
+              "remote_bytes": 0,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": true,
+              "file_interface_bytes": 15596,
+              "objects_completed": 1,
+              "objects_planned": 2,
+              "remote_bytes": 15596,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          }
+        ],
+        "status": "pass"
+      },
+      {
+        "elapsed_ms": 6071.075153537095,
+        "expected": "budget",
+        "failure": "{\"kind\": {\"detail\": \"max_remote_bytes: observed 19842, allowed 1\", \"kind\": \"budget_exceeded\"}, \"message\": \"max_remote_bytes: observed 19842, allowed 1\", \"request_id\": 4}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 0,
+              "objects_completed": 0,
+              "remote_bytes": 0,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": true,
+              "file_interface_bytes": 19842,
+              "objects_completed": 1,
+              "objects_planned": 2,
+              "remote_bytes": 19842,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          }
+        ],
+        "status": "pass"
+      },
+      {
+        "elapsed_ms": 6146.818999201059,
+        "expected": "budget",
+        "failure": "{\"kind\": {\"detail\": \"max_remote_bytes: observed 17719, allowed 1\", \"kind\": \"budget_exceeded\"}, \"message\": \"max_remote_bytes: observed 17719, allowed 1\", \"request_id\": 5}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 0,
+              "objects_completed": 0,
+              "remote_bytes": 0,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": true,
+              "file_interface_bytes": 17719,
+              "objects_completed": 1,
+              "objects_planned": 2,
+              "remote_bytes": 17719,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          }
+        ],
+        "status": "pass"
+      },
+      {
+        "elapsed_ms": 6269.149429164827,
+        "expected": "budget",
+        "failure": "{\"kind\": {\"detail\": \"max_remote_bytes: observed 17719, allowed 1\", \"kind\": \"budget_exceeded\"}, \"message\": \"max_remote_bytes: observed 17719, allowed 1\", \"request_id\": 6}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 0,
+              "objects_completed": 0,
+              "remote_bytes": 0,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": true,
+              "file_interface_bytes": 17719,
+              "objects_completed": 1,
+              "objects_planned": 2,
+              "remote_bytes": 17719,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          }
+        ],
+        "status": "pass"
+      },
+      {
+        "elapsed_ms": 6044.647919014096,
+        "expected": "budget",
+        "failure": "{\"kind\": {\"detail\": \"max_remote_bytes: observed 19842, allowed 1\", \"kind\": \"budget_exceeded\"}, \"message\": \"max_remote_bytes: observed 19842, allowed 1\", \"request_id\": 7}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 0,
+              "objects_completed": 0,
+              "remote_bytes": 0,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": true,
+              "file_interface_bytes": 19842,
+              "objects_completed": 1,
+              "objects_planned": 2,
+              "remote_bytes": 19842,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          }
+        ],
+        "status": "pass"
+      },
+      {
+        "elapsed_ms": 6107.186700217426,
+        "expected": "budget",
+        "failure": "{\"kind\": {\"detail\": \"max_remote_bytes: observed 17719, allowed 1\", \"kind\": \"budget_exceeded\"}, \"message\": \"max_remote_bytes: observed 17719, allowed 1\", \"request_id\": 8}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 0,
+              "objects_completed": 0,
+              "remote_bytes": 0,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": true,
+              "file_interface_bytes": 17719,
+              "objects_completed": 1,
+              "objects_planned": 2,
+              "remote_bytes": 17719,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          }
+        ],
+        "status": "pass"
+      },
+      {
+        "elapsed_ms": 5301.782031543553,
+        "expected": "budget",
+        "failure": "{\"kind\": {\"detail\": \"max_remote_bytes: observed 15596, allowed 1\", \"kind\": \"budget_exceeded\"}, \"message\": \"max_remote_bytes: observed 15596, allowed 1\", \"request_id\": 9}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 0,
+              "objects_completed": 0,
+              "remote_bytes": 0,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": true,
+              "file_interface_bytes": 15596,
+              "objects_completed": 1,
+              "objects_planned": 2,
+              "remote_bytes": 15596,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          }
+        ],
+        "status": "pass"
+      },
+      {
+        "elapsed_ms": 6283.29217992723,
+        "expected": "budget",
+        "failure": "{\"kind\": {\"detail\": \"max_remote_bytes: observed 19842, allowed 1\", \"kind\": \"budget_exceeded\"}, \"message\": \"max_remote_bytes: observed 19842, allowed 1\", \"request_id\": 10}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 0,
+              "objects_completed": 0,
+              "remote_bytes": 0,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": true,
+              "file_interface_bytes": 19842,
+              "objects_completed": 1,
+              "objects_planned": 2,
+              "remote_bytes": 19842,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          }
+        ],
+        "status": "pass"
+      },
+      {
+        "elapsed_ms": 5963.591180741787,
+        "expected": "budget",
+        "failure": "{\"kind\": {\"detail\": \"max_remote_bytes: observed 17719, allowed 1\", \"kind\": \"budget_exceeded\"}, \"message\": \"max_remote_bytes: observed 17719, allowed 1\", \"request_id\": 11}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 0,
+              "objects_completed": 0,
+              "remote_bytes": 0,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": true,
+              "file_interface_bytes": 17719,
+              "objects_completed": 1,
+              "objects_planned": 2,
+              "remote_bytes": 17719,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          }
+        ],
+        "status": "pass"
+      }
+    ],
+    "cancel_mid_read": [
+      {
+        "elapsed_ms": 11368,
+        "failure": {
+          "kind": {
+            "detail": {
+              "level": "interrupt"
+            },
+            "kind": "cancelled"
+          },
+          "message": "archive operation cancelled",
+          "request_id": 2
+        },
+        "interrupt_sent": true,
+        "owned_stages_after_retry": 0,
+        "prior_snapshot_readable": true,
+        "status": "pass",
+        "structured_cancellation": true,
+        "trial": 0
+      },
+      {
+        "elapsed_ms": 13293,
+        "failure": {
+          "kind": {
+            "detail": {
+              "level": "interrupt"
+            },
+            "kind": "cancelled"
+          },
+          "message": "archive operation cancelled",
+          "request_id": 2
+        },
+        "interrupt_sent": true,
+        "owned_stages_after_retry": 0,
+        "prior_snapshot_readable": true,
+        "status": "pass",
+        "structured_cancellation": true,
+        "trial": 1
+      },
+      {
+        "elapsed_ms": 13563,
+        "failure": {
+          "kind": {
+            "detail": {
+              "level": "interrupt"
+            },
+            "kind": "cancelled"
+          },
+          "message": "archive operation cancelled",
+          "request_id": 2
+        },
+        "interrupt_sent": true,
+        "owned_stages_after_retry": 0,
+        "prior_snapshot_readable": true,
+        "status": "pass",
+        "structured_cancellation": true,
+        "trial": 2
+      },
+      {
+        "elapsed_ms": 12897,
+        "failure": {
+          "kind": {
+            "detail": {
+              "level": "interrupt"
+            },
+            "kind": "cancelled"
+          },
+          "message": "archive operation cancelled",
+          "request_id": 2
+        },
+        "interrupt_sent": true,
+        "owned_stages_after_retry": 0,
+        "prior_snapshot_readable": true,
+        "status": "pass",
+        "structured_cancellation": true,
+        "trial": 3
+      },
+      {
+        "elapsed_ms": 11558,
+        "failure": {
+          "kind": {
+            "detail": {
+              "level": "interrupt"
+            },
+            "kind": "cancelled"
+          },
+          "message": "archive operation cancelled",
+          "request_id": 2
+        },
+        "interrupt_sent": true,
+        "owned_stages_after_retry": 0,
+        "prior_snapshot_readable": true,
+        "status": "pass",
+        "structured_cancellation": true,
+        "trial": 4
+      },
+      {
+        "elapsed_ms": 13572,
+        "failure": {
+          "kind": {
+            "detail": {
+              "level": "interrupt"
+            },
+            "kind": "cancelled"
+          },
+          "message": "archive operation cancelled",
+          "request_id": 2
+        },
+        "interrupt_sent": true,
+        "owned_stages_after_retry": 0,
+        "prior_snapshot_readable": true,
+        "status": "pass",
+        "structured_cancellation": true,
+        "trial": 5
+      },
+      {
+        "elapsed_ms": 11646,
+        "failure": {
+          "kind": {
+            "detail": {
+              "level": "interrupt"
+            },
+            "kind": "cancelled"
+          },
+          "message": "archive operation cancelled",
+          "request_id": 2
+        },
+        "interrupt_sent": true,
+        "owned_stages_after_retry": 0,
+        "prior_snapshot_readable": true,
+        "status": "pass",
+        "structured_cancellation": true,
+        "trial": 6
+      },
+      {
+        "elapsed_ms": 11904,
+        "failure": {
+          "kind": {
+            "detail": {
+              "level": "interrupt"
+            },
+            "kind": "cancelled"
+          },
+          "message": "archive operation cancelled",
+          "request_id": 2
+        },
+        "interrupt_sent": true,
+        "owned_stages_after_retry": 0,
+        "prior_snapshot_readable": true,
+        "status": "pass",
+        "structured_cancellation": true,
+        "trial": 7
+      },
+      {
+        "elapsed_ms": 13454,
+        "failure": {
+          "kind": {
+            "detail": {
+              "level": "interrupt"
+            },
+            "kind": "cancelled"
+          },
+          "message": "archive operation cancelled",
+          "request_id": 2
+        },
+        "interrupt_sent": true,
+        "owned_stages_after_retry": 0,
+        "prior_snapshot_readable": true,
+        "status": "pass",
+        "structured_cancellation": true,
+        "trial": 8
+      },
+      {
+        "elapsed_ms": 13481,
+        "failure": {
+          "kind": {
+            "detail": {
+              "level": "interrupt"
+            },
+            "kind": "cancelled"
+          },
+          "message": "archive operation cancelled",
+          "request_id": 2
+        },
+        "interrupt_sent": true,
+        "owned_stages_after_retry": 0,
+        "prior_snapshot_readable": true,
+        "status": "pass",
+        "structured_cancellation": true,
+        "trial": 9
+      }
+    ],
+    "commit_data_moved": [
+      {
+        "elapsed_ms": 10035.069896839559,
+        "expected": "injected commit interruption",
+        "failure": "{\"kind\": {\"detail\": \"export file operation failed: injected commit interruption after DataMoved\", \"kind\": \"query\"}, \"message\": \"export file operation failed: injected commit interruption after DataMoved\", \"request_id\": 2}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 0,
+              "objects_completed": 0,
+              "remote_bytes": 0,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 19842,
+              "objects_completed": 1,
+              "objects_planned": 2,
+              "remote_bytes": 19842,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 33881,
+              "objects_completed": 2,
+              "objects_planned": 2,
+              "remote_bytes": 33881,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 33881,
+              "objects_completed": 2,
+              "remote_bytes": 33881,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "objects_completed": 2,
+              "output_rows": 441,
+              "remote_bytes": 33881,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 33881,
+              "objects_completed": 2,
+              "output_bytes": 3593,
+              "output_rows": 441,
+              "remote_bytes": 33881,
+              "transport_bytes": null
+            },
+            "stage": "committing"
+          }
+        ],
+        "status": "pass"
+      },
+      {
+        "elapsed_ms": 10971.980481408536,
+        "expected": "injected commit interruption",
+        "failure": "{\"kind\": {\"detail\": \"export file operation failed: injected commit interruption after DataMoved\", \"kind\": \"query\"}, \"message\": \"export file operation failed: injected commit interruption after DataMoved\", \"request_id\": 3}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 0,
+              "objects_completed": 0,
+              "remote_bytes": 0,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 15596,
+              "objects_completed": 1,
+              "objects_planned": 2,
+              "remote_bytes": 15596,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 29635,
+              "objects_completed": 2,
+              "objects_planned": 2,
+              "remote_bytes": 29635,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 29635,
+              "objects_completed": 2,
+              "remote_bytes": 29635,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "objects_completed": 2,
+              "output_rows": 441,
+              "remote_bytes": 29635,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 29635,
+              "objects_completed": 2,
+              "output_bytes": 3537,
+              "output_rows": 441,
+              "remote_bytes": 29635,
+              "transport_bytes": null
+            },
+            "stage": "committing"
+          }
+        ],
+        "status": "pass"
+      },
+      {
+        "elapsed_ms": 11281.465724110603,
+        "expected": "injected commit interruption",
+        "failure": "{\"kind\": {\"detail\": \"export file operation failed: injected commit interruption after DataMoved\", \"kind\": \"query\"}, \"message\": \"export file operation failed: injected commit interruption after DataMoved\", \"request_id\": 4}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 0,
+              "objects_completed": 0,
+              "remote_bytes": 0,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 15596,
+              "objects_completed": 1,
+              "objects_planned": 2,
+              "remote_bytes": 15596,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 29635,
+              "objects_completed": 2,
+              "objects_planned": 2,
+              "remote_bytes": 29635,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 29635,
+              "objects_completed": 2,
+              "remote_bytes": 29635,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "objects_completed": 2,
+              "output_rows": 441,
+              "remote_bytes": 29635,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 29635,
+              "objects_completed": 2,
+              "output_bytes": 3527,
+              "output_rows": 441,
+              "remote_bytes": 29635,
+              "transport_bytes": null
+            },
+            "stage": "committing"
+          }
+        ],
+        "status": "pass"
+      },
+      {
+        "elapsed_ms": 10557.074507698417,
+        "expected": "injected commit interruption",
+        "failure": "{\"kind\": {\"detail\": \"export file operation failed: injected commit interruption after DataMoved\", \"kind\": \"query\"}, \"message\": \"export file operation failed: injected commit interruption after DataMoved\", \"request_id\": 5}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 0,
+              "objects_completed": 0,
+              "remote_bytes": 0,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 15596,
+              "objects_completed": 1,
+              "objects_planned": 2,
+              "remote_bytes": 15596,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 29635,
+              "objects_completed": 2,
+              "objects_planned": 2,
+              "remote_bytes": 29635,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 29635,
+              "objects_completed": 2,
+              "remote_bytes": 29635,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "objects_completed": 2,
+              "output_rows": 441,
+              "remote_bytes": 29635,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 29635,
+              "objects_completed": 2,
+              "output_bytes": 3541,
+              "output_rows": 441,
+              "remote_bytes": 29635,
+              "transport_bytes": null
+            },
+            "stage": "committing"
+          }
+        ],
+        "status": "pass"
+      },
+      {
+        "elapsed_ms": 11026.431195437908,
+        "expected": "injected commit interruption",
+        "failure": "{\"kind\": {\"detail\": \"export file operation failed: injected commit interruption after DataMoved\", \"kind\": \"query\"}, \"message\": \"export file operation failed: injected commit interruption after DataMoved\", \"request_id\": 6}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 0,
+              "objects_completed": 0,
+              "remote_bytes": 0,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 15596,
+              "objects_completed": 1,
+              "objects_planned": 2,
+              "remote_bytes": 15596,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 29635,
+              "objects_completed": 2,
+              "objects_planned": 2,
+              "remote_bytes": 29635,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 29635,
+              "objects_completed": 2,
+              "remote_bytes": 29635,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "objects_completed": 2,
+              "output_rows": 441,
+              "remote_bytes": 29635,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 29635,
+              "objects_completed": 2,
+              "output_bytes": 3541,
+              "output_rows": 441,
+              "remote_bytes": 29635,
+              "transport_bytes": null
+            },
+            "stage": "committing"
+          }
+        ],
+        "status": "pass"
+      },
+      {
+        "elapsed_ms": 11134.41030588001,
+        "expected": "injected commit interruption",
+        "failure": "{\"kind\": {\"detail\": \"export file operation failed: injected commit interruption after DataMoved\", \"kind\": \"query\"}, \"message\": \"export file operation failed: injected commit interruption after DataMoved\", \"request_id\": 7}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 0,
+              "objects_completed": 0,
+              "remote_bytes": 0,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 15596,
+              "objects_completed": 1,
+              "objects_planned": 2,
+              "remote_bytes": 15596,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 29635,
+              "objects_completed": 2,
+              "objects_planned": 2,
+              "remote_bytes": 29635,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 29635,
+              "objects_completed": 2,
+              "remote_bytes": 29635,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "objects_completed": 2,
+              "output_rows": 441,
+              "remote_bytes": 29635,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 29635,
+              "objects_completed": 2,
+              "output_bytes": 3521,
+              "output_rows": 441,
+              "remote_bytes": 29635,
+              "transport_bytes": null
+            },
+            "stage": "committing"
+          }
+        ],
+        "status": "pass"
+      },
+      {
+        "elapsed_ms": 11229.94158230722,
+        "expected": "injected commit interruption",
+        "failure": "{\"kind\": {\"detail\": \"export file operation failed: injected commit interruption after DataMoved\", \"kind\": \"query\"}, \"message\": \"export file operation failed: injected commit interruption after DataMoved\", \"request_id\": 8}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 0,
+              "objects_completed": 0,
+              "remote_bytes": 0,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 15596,
+              "objects_completed": 1,
+              "objects_planned": 2,
+              "remote_bytes": 15596,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 29635,
+              "objects_completed": 2,
+              "objects_planned": 2,
+              "remote_bytes": 29635,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 29635,
+              "objects_completed": 2,
+              "remote_bytes": 29635,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "objects_completed": 2,
+              "output_rows": 441,
+              "remote_bytes": 29635,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 29635,
+              "objects_completed": 2,
+              "output_bytes": 3551,
+              "output_rows": 441,
+              "remote_bytes": 29635,
+              "transport_bytes": null
+            },
+            "stage": "committing"
+          }
+        ],
+        "status": "pass"
+      },
+      {
+        "elapsed_ms": 10852.145799435675,
+        "expected": "injected commit interruption",
+        "failure": "{\"kind\": {\"detail\": \"export file operation failed: injected commit interruption after DataMoved\", \"kind\": \"query\"}, \"message\": \"export file operation failed: injected commit interruption after DataMoved\", \"request_id\": 9}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 0,
+              "objects_completed": 0,
+              "remote_bytes": 0,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 15596,
+              "objects_completed": 1,
+              "objects_planned": 2,
+              "remote_bytes": 15596,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 29635,
+              "objects_completed": 2,
+              "objects_planned": 2,
+              "remote_bytes": 29635,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 29635,
+              "objects_completed": 2,
+              "remote_bytes": 29635,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "objects_completed": 2,
+              "output_rows": 441,
+              "remote_bytes": 29635,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 29635,
+              "objects_completed": 2,
+              "output_bytes": 3545,
+              "output_rows": 441,
+              "remote_bytes": 29635,
+              "transport_bytes": null
+            },
+            "stage": "committing"
+          }
+        ],
+        "status": "pass"
+      },
+      {
+        "elapsed_ms": 11630.020408891141,
+        "expected": "injected commit interruption",
+        "failure": "{\"kind\": {\"detail\": \"export file operation failed: injected commit interruption after DataMoved\", \"kind\": \"query\"}, \"message\": \"export file operation failed: injected commit interruption after DataMoved\", \"request_id\": 10}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 0,
+              "objects_completed": 0,
+              "remote_bytes": 0,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 15596,
+              "objects_completed": 1,
+              "objects_planned": 2,
+              "remote_bytes": 15596,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 29635,
+              "objects_completed": 2,
+              "objects_planned": 2,
+              "remote_bytes": 29635,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 29635,
+              "objects_completed": 2,
+              "remote_bytes": 29635,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "objects_completed": 2,
+              "output_rows": 441,
+              "remote_bytes": 29635,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 29635,
+              "objects_completed": 2,
+              "output_bytes": 3552,
+              "output_rows": 441,
+              "remote_bytes": 29635,
+              "transport_bytes": null
+            },
+            "stage": "committing"
+          }
+        ],
+        "status": "pass"
+      },
+      {
+        "elapsed_ms": 12500.726269558072,
+        "expected": "injected commit interruption",
+        "failure": "{\"kind\": {\"detail\": \"export file operation failed: injected commit interruption after DataMoved\", \"kind\": \"query\"}, \"message\": \"export file operation failed: injected commit interruption after DataMoved\", \"request_id\": 11}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 0,
+              "objects_completed": 0,
+              "remote_bytes": 0,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 15596,
+              "objects_completed": 1,
+              "objects_planned": 2,
+              "remote_bytes": 15596,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 31503,
+              "objects_completed": 2,
+              "objects_planned": 2,
+              "remote_bytes": 31503,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 31503,
+              "objects_completed": 2,
+              "remote_bytes": 31503,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "objects_completed": 2,
+              "output_rows": 441,
+              "remote_bytes": 31503,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 31503,
+              "objects_completed": 2,
+              "output_bytes": 3536,
+              "output_rows": 441,
+              "remote_bytes": 31503,
+              "transport_bytes": null
+            },
+            "stage": "committing"
+          }
+        ],
+        "status": "pass"
+      },
+      {
+        "status": "prior_snapshot_readable",
+        "verification": {
+          "all_ok": true,
+          "request_id": 12,
+          "results": [
+            {
+              "detail": null,
+              "snapshot_id": "snap-1cd4661a7921803a4603ff2a3df5dc702331a28243c4080f4a68d89f395183a9-1546c9f2-ba2c-416e-b53e-559d5d11325d",
+              "status": "ok"
+            }
+          ]
+        }
+      }
+    ],
+    "commit_old_sidecar_moved": [
+      {
+        "elapsed_ms": 9991.829915903509,
+        "expected": "injected commit interruption",
+        "failure": "{\"kind\": {\"detail\": \"export file operation failed: injected commit interruption after OldSidecarMoved\", \"kind\": \"query\"}, \"message\": \"export file operation failed: injected commit interruption after OldSidecarMoved\", \"request_id\": 2}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 0,
+              "objects_completed": 0,
+              "remote_bytes": 0,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 19842,
+              "objects_completed": 1,
+              "objects_planned": 2,
+              "remote_bytes": 19842,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 33881,
+              "objects_completed": 2,
+              "objects_planned": 2,
+              "remote_bytes": 33881,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 33881,
+              "objects_completed": 2,
+              "remote_bytes": 33881,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "objects_completed": 2,
+              "output_rows": 441,
+              "remote_bytes": 33881,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 33881,
+              "objects_completed": 2,
+              "output_bytes": 3516,
+              "output_rows": 441,
+              "remote_bytes": 33881,
+              "transport_bytes": null
+            },
+            "stage": "committing"
+          }
+        ],
+        "status": "pass"
+      },
+      {
+        "elapsed_ms": 11755.928860977292,
+        "expected": "injected commit interruption",
+        "failure": "{\"kind\": {\"detail\": \"export file operation failed: injected commit interruption after OldSidecarMoved\", \"kind\": \"query\"}, \"message\": \"export file operation failed: injected commit interruption after OldSidecarMoved\", \"request_id\": 3}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 0,
+              "objects_completed": 0,
+              "remote_bytes": 0,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 17719,
+              "objects_completed": 1,
+              "objects_planned": 2,
+              "remote_bytes": 17719,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 31758,
+              "objects_completed": 2,
+              "objects_planned": 2,
+              "remote_bytes": 31758,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 31758,
+              "objects_completed": 2,
+              "remote_bytes": 31758,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "objects_completed": 2,
+              "output_rows": 441,
+              "remote_bytes": 31758,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 31758,
+              "objects_completed": 2,
+              "output_bytes": 3564,
+              "output_rows": 441,
+              "remote_bytes": 31758,
+              "transport_bytes": null
+            },
+            "stage": "committing"
+          }
+        ],
+        "status": "pass"
+      },
+      {
+        "elapsed_ms": 11472.94848319143,
+        "expected": "injected commit interruption",
+        "failure": "{\"kind\": {\"detail\": \"export file operation failed: injected commit interruption after OldSidecarMoved\", \"kind\": \"query\"}, \"message\": \"export file operation failed: injected commit interruption after OldSidecarMoved\", \"request_id\": 4}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 0,
+              "objects_completed": 0,
+              "remote_bytes": 0,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 15596,
+              "objects_completed": 1,
+              "objects_planned": 2,
+              "remote_bytes": 15596,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 31503,
+              "objects_completed": 2,
+              "objects_planned": 2,
+              "remote_bytes": 31503,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 31503,
+              "objects_completed": 2,
+              "remote_bytes": 31503,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "objects_completed": 2,
+              "output_rows": 441,
+              "remote_bytes": 31503,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 31503,
+              "objects_completed": 2,
+              "output_bytes": 3531,
+              "output_rows": 441,
+              "remote_bytes": 31503,
+              "transport_bytes": null
+            },
+            "stage": "committing"
+          }
+        ],
+        "status": "pass"
+      },
+      {
+        "elapsed_ms": 13559.658063575625,
+        "expected": "injected commit interruption",
+        "failure": "{\"kind\": {\"detail\": \"export file operation failed: injected commit interruption after OldSidecarMoved\", \"kind\": \"query\"}, \"message\": \"export file operation failed: injected commit interruption after OldSidecarMoved\", \"request_id\": 5}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 0,
+              "objects_completed": 0,
+              "remote_bytes": 0,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 17719,
+              "objects_completed": 1,
+              "objects_planned": 2,
+              "remote_bytes": 17719,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 33626,
+              "objects_completed": 2,
+              "objects_planned": 2,
+              "remote_bytes": 33626,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 33626,
+              "objects_completed": 2,
+              "remote_bytes": 33626,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "objects_completed": 2,
+              "output_rows": 441,
+              "remote_bytes": 33626,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 33626,
+              "objects_completed": 2,
+              "output_bytes": 3526,
+              "output_rows": 441,
+              "remote_bytes": 33626,
+              "transport_bytes": null
+            },
+            "stage": "committing"
+          }
+        ],
+        "status": "pass"
+      },
+      {
+        "elapsed_ms": 11761.193533428013,
+        "expected": "injected commit interruption",
+        "failure": "{\"kind\": {\"detail\": \"export file operation failed: injected commit interruption after OldSidecarMoved\", \"kind\": \"query\"}, \"message\": \"export file operation failed: injected commit interruption after OldSidecarMoved\", \"request_id\": 6}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 0,
+              "objects_completed": 0,
+              "remote_bytes": 0,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 15596,
+              "objects_completed": 1,
+              "objects_planned": 2,
+              "remote_bytes": 15596,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 29635,
+              "objects_completed": 2,
+              "objects_planned": 2,
+              "remote_bytes": 29635,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 29635,
+              "objects_completed": 2,
+              "remote_bytes": 29635,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "objects_completed": 2,
+              "output_rows": 441,
+              "remote_bytes": 29635,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 29635,
+              "objects_completed": 2,
+              "output_bytes": 3524,
+              "output_rows": 441,
+              "remote_bytes": 29635,
+              "transport_bytes": null
+            },
+            "stage": "committing"
+          }
+        ],
+        "status": "pass"
+      },
+      {
+        "elapsed_ms": 12285.034377127886,
+        "expected": "injected commit interruption",
+        "failure": "{\"kind\": {\"detail\": \"export file operation failed: injected commit interruption after OldSidecarMoved\", \"kind\": \"query\"}, \"message\": \"export file operation failed: injected commit interruption after OldSidecarMoved\", \"request_id\": 7}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 0,
+              "objects_completed": 0,
+              "remote_bytes": 0,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 17719,
+              "objects_completed": 1,
+              "objects_planned": 2,
+              "remote_bytes": 17719,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 31758,
+              "objects_completed": 2,
+              "objects_planned": 2,
+              "remote_bytes": 31758,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 31758,
+              "objects_completed": 2,
+              "remote_bytes": 31758,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "objects_completed": 2,
+              "output_rows": 441,
+              "remote_bytes": 31758,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 31758,
+              "objects_completed": 2,
+              "output_bytes": 3543,
+              "output_rows": 441,
+              "remote_bytes": 31758,
+              "transport_bytes": null
+            },
+            "stage": "committing"
+          }
+        ],
+        "status": "pass"
+      },
+      {
+        "elapsed_ms": 11915.91197066009,
+        "expected": "injected commit interruption",
+        "failure": "{\"kind\": {\"detail\": \"export file operation failed: injected commit interruption after OldSidecarMoved\", \"kind\": \"query\"}, \"message\": \"export file operation failed: injected commit interruption after OldSidecarMoved\", \"request_id\": 8}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 0,
+              "objects_completed": 0,
+              "remote_bytes": 0,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 19842,
+              "objects_completed": 1,
+              "objects_planned": 2,
+              "remote_bytes": 19842,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 33881,
+              "objects_completed": 2,
+              "objects_planned": 2,
+              "remote_bytes": 33881,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 33881,
+              "objects_completed": 2,
+              "remote_bytes": 33881,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "objects_completed": 2,
+              "output_rows": 441,
+              "remote_bytes": 33881,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 33881,
+              "objects_completed": 2,
+              "output_bytes": 3571,
+              "output_rows": 441,
+              "remote_bytes": 33881,
+              "transport_bytes": null
+            },
+            "stage": "committing"
+          }
+        ],
+        "status": "pass"
+      },
+      {
+        "elapsed_ms": 10880.1354393363,
+        "expected": "injected commit interruption",
+        "failure": "{\"kind\": {\"detail\": \"export file operation failed: injected commit interruption after OldSidecarMoved\", \"kind\": \"query\"}, \"message\": \"export file operation failed: injected commit interruption after OldSidecarMoved\", \"request_id\": 9}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 0,
+              "objects_completed": 0,
+              "remote_bytes": 0,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 15596,
+              "objects_completed": 1,
+              "objects_planned": 2,
+              "remote_bytes": 15596,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 29635,
+              "objects_completed": 2,
+              "objects_planned": 2,
+              "remote_bytes": 29635,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 29635,
+              "objects_completed": 2,
+              "remote_bytes": 29635,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "objects_completed": 2,
+              "output_rows": 441,
+              "remote_bytes": 29635,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 29635,
+              "objects_completed": 2,
+              "output_bytes": 3611,
+              "output_rows": 441,
+              "remote_bytes": 29635,
+              "transport_bytes": null
+            },
+            "stage": "committing"
+          }
+        ],
+        "status": "pass"
+      },
+      {
+        "elapsed_ms": 10429.574019275606,
+        "expected": "injected commit interruption",
+        "failure": "{\"kind\": {\"detail\": \"export file operation failed: injected commit interruption after OldSidecarMoved\", \"kind\": \"query\"}, \"message\": \"export file operation failed: injected commit interruption after OldSidecarMoved\", \"request_id\": 10}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 0,
+              "objects_completed": 0,
+              "remote_bytes": 0,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 15596,
+              "objects_completed": 1,
+              "objects_planned": 2,
+              "remote_bytes": 15596,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 29635,
+              "objects_completed": 2,
+              "objects_planned": 2,
+              "remote_bytes": 29635,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 29635,
+              "objects_completed": 2,
+              "remote_bytes": 29635,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "objects_completed": 2,
+              "output_rows": 441,
+              "remote_bytes": 29635,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 29635,
+              "objects_completed": 2,
+              "output_bytes": 3545,
+              "output_rows": 441,
+              "remote_bytes": 29635,
+              "transport_bytes": null
+            },
+            "stage": "committing"
+          }
+        ],
+        "status": "pass"
+      },
+      {
+        "elapsed_ms": 10140.141118317842,
+        "expected": "injected commit interruption",
+        "failure": "{\"kind\": {\"detail\": \"export file operation failed: injected commit interruption after OldSidecarMoved\", \"kind\": \"query\"}, \"message\": \"export file operation failed: injected commit interruption after OldSidecarMoved\", \"request_id\": 11}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 0,
+              "objects_completed": 0,
+              "remote_bytes": 0,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 15596,
+              "objects_completed": 1,
+              "objects_planned": 2,
+              "remote_bytes": 15596,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 29635,
+              "objects_completed": 2,
+              "objects_planned": 2,
+              "remote_bytes": 29635,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 29635,
+              "objects_completed": 2,
+              "remote_bytes": 29635,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "objects_completed": 2,
+              "output_rows": 441,
+              "remote_bytes": 29635,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 29635,
+              "objects_completed": 2,
+              "output_bytes": 3530,
+              "output_rows": 441,
+              "remote_bytes": 29635,
+              "transport_bytes": null
+            },
+            "stage": "committing"
+          }
+        ],
+        "status": "pass"
+      },
+      {
+        "status": "prior_snapshot_readable",
+        "verification": {
+          "all_ok": true,
+          "request_id": 12,
+          "results": [
+            {
+              "detail": null,
+              "snapshot_id": "snap-1cd4661a7921803a4603ff2a3df5dc702331a28243c4080f4a68d89f395183a9-1546c9f2-ba2c-416e-b53e-559d5d11325d",
+              "status": "ok"
+            }
+          ]
+        }
+      }
+    ],
+    "commit_sidecar_moved": [
+      {
+        "elapsed_ms": 11642.925658263266,
+        "expected": "injected commit interruption",
+        "failure": "{\"kind\": {\"detail\": \"export file operation failed: injected commit interruption after SidecarMoved\", \"kind\": \"query\"}, \"message\": \"export file operation failed: injected commit interruption after SidecarMoved\", \"request_id\": 2}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 0,
+              "objects_completed": 0,
+              "remote_bytes": 0,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 19842,
+              "objects_completed": 1,
+              "objects_planned": 2,
+              "remote_bytes": 19842,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 37617,
+              "objects_completed": 2,
+              "objects_planned": 2,
+              "remote_bytes": 37617,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 37617,
+              "objects_completed": 2,
+              "remote_bytes": 37617,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "objects_completed": 2,
+              "output_rows": 441,
+              "remote_bytes": 37617,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 37617,
+              "objects_completed": 2,
+              "output_bytes": 3553,
+              "output_rows": 441,
+              "remote_bytes": 37617,
+              "transport_bytes": null
+            },
+            "stage": "committing"
+          }
+        ],
+        "status": "pass"
+      },
+      {
+        "elapsed_ms": 11942.178673110902,
+        "expected": "injected commit interruption",
+        "failure": "{\"kind\": {\"detail\": \"export file operation failed: injected commit interruption after SidecarMoved\", \"kind\": \"query\"}, \"message\": \"export file operation failed: injected commit interruption after SidecarMoved\", \"request_id\": 3}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 0,
+              "objects_completed": 0,
+              "remote_bytes": 0,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 15596,
+              "objects_completed": 1,
+              "objects_planned": 2,
+              "remote_bytes": 15596,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 29635,
+              "objects_completed": 2,
+              "objects_planned": 2,
+              "remote_bytes": 29635,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 29635,
+              "objects_completed": 2,
+              "remote_bytes": 29635,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "objects_completed": 2,
+              "output_rows": 441,
+              "remote_bytes": 29635,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 29635,
+              "objects_completed": 2,
+              "output_bytes": 3549,
+              "output_rows": 441,
+              "remote_bytes": 29635,
+              "transport_bytes": null
+            },
+            "stage": "committing"
+          }
+        ],
+        "status": "pass"
+      },
+      {
+        "elapsed_ms": 11507.333608344197,
+        "expected": "injected commit interruption",
+        "failure": "{\"kind\": {\"detail\": \"export file operation failed: injected commit interruption after SidecarMoved\", \"kind\": \"query\"}, \"message\": \"export file operation failed: injected commit interruption after SidecarMoved\", \"request_id\": 4}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 0,
+              "objects_completed": 0,
+              "remote_bytes": 0,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 17719,
+              "objects_completed": 1,
+              "objects_planned": 2,
+              "remote_bytes": 17719,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 31758,
+              "objects_completed": 2,
+              "objects_planned": 2,
+              "remote_bytes": 31758,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 31758,
+              "objects_completed": 2,
+              "remote_bytes": 31758,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "objects_completed": 2,
+              "output_rows": 441,
+              "remote_bytes": 31758,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 31758,
+              "objects_completed": 2,
+              "output_bytes": 3538,
+              "output_rows": 441,
+              "remote_bytes": 31758,
+              "transport_bytes": null
+            },
+            "stage": "committing"
+          }
+        ],
+        "status": "pass"
+      },
+      {
+        "elapsed_ms": 11656.007681973279,
+        "expected": "injected commit interruption",
+        "failure": "{\"kind\": {\"detail\": \"export file operation failed: injected commit interruption after SidecarMoved\", \"kind\": \"query\"}, \"message\": \"export file operation failed: injected commit interruption after SidecarMoved\", \"request_id\": 5}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 0,
+              "objects_completed": 0,
+              "remote_bytes": 0,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 19842,
+              "objects_completed": 1,
+              "objects_planned": 2,
+              "remote_bytes": 19842,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 37617,
+              "objects_completed": 2,
+              "objects_planned": 2,
+              "remote_bytes": 37617,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 37617,
+              "objects_completed": 2,
+              "remote_bytes": 37617,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "objects_completed": 2,
+              "output_rows": 441,
+              "remote_bytes": 37617,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 37617,
+              "objects_completed": 2,
+              "output_bytes": 3541,
+              "output_rows": 441,
+              "remote_bytes": 37617,
+              "transport_bytes": null
+            },
+            "stage": "committing"
+          }
+        ],
+        "status": "pass"
+      },
+      {
+        "elapsed_ms": 11837.870741263032,
+        "expected": "injected commit interruption",
+        "failure": "{\"kind\": {\"detail\": \"export file operation failed: injected commit interruption after SidecarMoved\", \"kind\": \"query\"}, \"message\": \"export file operation failed: injected commit interruption after SidecarMoved\", \"request_id\": 6}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 0,
+              "objects_completed": 0,
+              "remote_bytes": 0,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 17719,
+              "objects_completed": 1,
+              "objects_planned": 2,
+              "remote_bytes": 17719,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 31758,
+              "objects_completed": 2,
+              "objects_planned": 2,
+              "remote_bytes": 31758,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 31758,
+              "objects_completed": 2,
+              "remote_bytes": 31758,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "objects_completed": 2,
+              "output_rows": 441,
+              "remote_bytes": 31758,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 31758,
+              "objects_completed": 2,
+              "output_bytes": 3580,
+              "output_rows": 441,
+              "remote_bytes": 31758,
+              "transport_bytes": null
+            },
+            "stage": "committing"
+          }
+        ],
+        "status": "pass"
+      },
+      {
+        "elapsed_ms": 12604.38056010753,
+        "expected": "injected commit interruption",
+        "failure": "{\"kind\": {\"detail\": \"export file operation failed: injected commit interruption after SidecarMoved\", \"kind\": \"query\"}, \"message\": \"export file operation failed: injected commit interruption after SidecarMoved\", \"request_id\": 7}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 0,
+              "objects_completed": 0,
+              "remote_bytes": 0,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 17719,
+              "objects_completed": 1,
+              "objects_planned": 2,
+              "remote_bytes": 17719,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 31758,
+              "objects_completed": 2,
+              "objects_planned": 2,
+              "remote_bytes": 31758,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 31758,
+              "objects_completed": 2,
+              "remote_bytes": 31758,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "objects_completed": 2,
+              "output_rows": 441,
+              "remote_bytes": 31758,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 31758,
+              "objects_completed": 2,
+              "output_bytes": 3516,
+              "output_rows": 441,
+              "remote_bytes": 31758,
+              "transport_bytes": null
+            },
+            "stage": "committing"
+          }
+        ],
+        "status": "pass"
+      },
+      {
+        "elapsed_ms": 12389.578451402485,
+        "expected": "injected commit interruption",
+        "failure": "{\"kind\": {\"detail\": \"export file operation failed: injected commit interruption after SidecarMoved\", \"kind\": \"query\"}, \"message\": \"export file operation failed: injected commit interruption after SidecarMoved\", \"request_id\": 8}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 0,
+              "objects_completed": 0,
+              "remote_bytes": 0,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 19842,
+              "objects_completed": 1,
+              "objects_planned": 2,
+              "remote_bytes": 19842,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 35749,
+              "objects_completed": 2,
+              "objects_planned": 2,
+              "remote_bytes": 35749,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 35749,
+              "objects_completed": 2,
+              "remote_bytes": 35749,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "objects_completed": 2,
+              "output_rows": 441,
+              "remote_bytes": 35749,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 35749,
+              "objects_completed": 2,
+              "output_bytes": 3573,
+              "output_rows": 441,
+              "remote_bytes": 35749,
+              "transport_bytes": null
+            },
+            "stage": "committing"
+          }
+        ],
+        "status": "pass"
+      },
+      {
+        "elapsed_ms": 12982.242588885128,
+        "expected": "injected commit interruption",
+        "failure": "{\"kind\": {\"detail\": \"export file operation failed: injected commit interruption after SidecarMoved\", \"kind\": \"query\"}, \"message\": \"export file operation failed: injected commit interruption after SidecarMoved\", \"request_id\": 9}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 0,
+              "objects_completed": 0,
+              "remote_bytes": 0,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 17719,
+              "objects_completed": 1,
+              "objects_planned": 2,
+              "remote_bytes": 17719,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 33626,
+              "objects_completed": 2,
+              "objects_planned": 2,
+              "remote_bytes": 33626,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 33626,
+              "objects_completed": 2,
+              "remote_bytes": 33626,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "objects_completed": 2,
+              "output_rows": 441,
+              "remote_bytes": 33626,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 33626,
+              "objects_completed": 2,
+              "output_bytes": 3560,
+              "output_rows": 441,
+              "remote_bytes": 33626,
+              "transport_bytes": null
+            },
+            "stage": "committing"
+          }
+        ],
+        "status": "pass"
+      },
+      {
+        "elapsed_ms": 11927.905338816345,
+        "expected": "injected commit interruption",
+        "failure": "{\"kind\": {\"detail\": \"export file operation failed: injected commit interruption after SidecarMoved\", \"kind\": \"query\"}, \"message\": \"export file operation failed: injected commit interruption after SidecarMoved\", \"request_id\": 10}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 0,
+              "objects_completed": 0,
+              "remote_bytes": 0,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 19842,
+              "objects_completed": 1,
+              "objects_planned": 2,
+              "remote_bytes": 19842,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 33881,
+              "objects_completed": 2,
+              "objects_planned": 2,
+              "remote_bytes": 33881,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 33881,
+              "objects_completed": 2,
+              "remote_bytes": 33881,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "objects_completed": 2,
+              "output_rows": 441,
+              "remote_bytes": 33881,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 33881,
+              "objects_completed": 2,
+              "output_bytes": 3549,
+              "output_rows": 441,
+              "remote_bytes": 33881,
+              "transport_bytes": null
+            },
+            "stage": "committing"
+          }
+        ],
+        "status": "pass"
+      },
+      {
+        "elapsed_ms": 11590.245232917368,
+        "expected": "injected commit interruption",
+        "failure": "{\"kind\": {\"detail\": \"export file operation failed: injected commit interruption after SidecarMoved\", \"kind\": \"query\"}, \"message\": \"export file operation failed: injected commit interruption after SidecarMoved\", \"request_id\": 11}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 0,
+              "objects_completed": 0,
+              "remote_bytes": 0,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 15596,
+              "objects_completed": 1,
+              "objects_planned": 2,
+              "remote_bytes": 15596,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "byte_budget_exceeded": false,
+              "file_interface_bytes": 29635,
+              "objects_completed": 2,
+              "objects_planned": 2,
+              "remote_bytes": 29635,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 29635,
+              "objects_completed": 2,
+              "remote_bytes": 29635,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "objects_completed": 2,
+              "output_rows": 441,
+              "remote_bytes": 29635,
+              "transport_bytes": null
+            },
+            "stage": "writing"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 29635,
+              "objects_completed": 2,
+              "output_bytes": 3538,
+              "output_rows": 441,
+              "remote_bytes": 29635,
+              "transport_bytes": null
+            },
+            "stage": "committing"
+          }
+        ],
+        "status": "pass"
+      },
+      {
+        "status": "prior_snapshot_readable",
+        "verification": {
+          "all_ok": true,
+          "request_id": 12,
+          "results": [
+            {
+              "detail": null,
+              "snapshot_id": "snap-1cd4661a7921803a4603ff2a3df5dc702331a28243c4080f4a68d89f395183a9-1546c9f2-ba2c-416e-b53e-559d5d11325d",
+              "status": "ok"
+            }
+          ]
+        }
+      }
+    ],
+    "concurrent_duplicate_requests": [
+      {
+        "cache_hits": 1,
+        "errors": [
+          null,
+          null
+        ],
+        "results": [
+          {
+            "cache_hit": false,
+            "request_id": 2,
+            "scan_metrics": {
+              "byte_scope": "duckomo_file_interface",
+              "elapsed_ms": 4661,
+              "file_read_calls": 1,
+              "objects_completed": 1,
+              "remote_bytes": 19182,
+              "transport_bytes": null
+            },
+            "snapshot": {
+              "bytes": 3560,
+              "canonical_request_hash": "6a7266ae0c357ae8b7fc1c25c6d48ea6495a764bad3f011b56e99bd5dd2dbf5f",
+              "created_at": "2026-12-12T04:31:02Z",
+              "parquet_sha256": "167c295e6b0fa7178702e350ac02478a2bebecff38dd2da5970ad17ee843888a",
+              "revision": 1,
+              "rows": 441,
+              "snapshot_id": "snap-6a7266ae0c357ae8b7fc1c25c6d48ea6495a764bad3f011b56e99bd5dd2dbf5f-5ff24f23-108e-4f5f-8502-6fd239bfd83d",
+              "snapshot_kind": "archive_grid_hourly"
+            }
+          },
+          {
+            "cache_hit": true,
+            "request_id": 2,
+            "scan_metrics": {
+              "cache_hit": true,
+              "file_read_calls": 0,
+              "remote_bytes": 0
+            },
+            "snapshot": {
+              "bytes": 3560,
+              "canonical_request_hash": "6a7266ae0c357ae8b7fc1c25c6d48ea6495a764bad3f011b56e99bd5dd2dbf5f",
+              "created_at": "2026-12-12T04:31:02Z",
+              "parquet_sha256": "167c295e6b0fa7178702e350ac02478a2bebecff38dd2da5970ad17ee843888a",
+              "revision": 1,
+              "rows": 441,
+              "snapshot_id": "snap-6a7266ae0c357ae8b7fc1c25c6d48ea6495a764bad3f011b56e99bd5dd2dbf5f-5ff24f23-108e-4f5f-8502-6fd239bfd83d",
+              "snapshot_kind": "archive_grid_hourly"
+            }
+          }
+        ],
+        "same_snapshot": true,
+        "status": "pass"
+      },
+      {
+        "cache_hits": 1,
+        "errors": [
+          null,
+          null
+        ],
+        "results": [
+          {
+            "cache_hit": true,
+            "request_id": 2,
+            "scan_metrics": {
+              "cache_hit": true,
+              "file_read_calls": 0,
+              "remote_bytes": 0
+            },
+            "snapshot": {
+              "bytes": 3429,
+              "canonical_request_hash": "375b7dfe972d1aeebdb8c63a77047585a2feaaf8e6ff96a3fc014ff696e79f27",
+              "created_at": "2026-12-12T04:31:09Z",
+              "parquet_sha256": "83374521d18852080b386bc35c3f390de14b57607a012f796395a7365969434b",
+              "revision": 1,
+              "rows": 441,
+              "snapshot_id": "snap-375b7dfe972d1aeebdb8c63a77047585a2feaaf8e6ff96a3fc014ff696e79f27-e128d9ca-cff2-44b3-a889-11130c3a6dff",
+              "snapshot_kind": "archive_grid_hourly"
+            }
+          },
+          {
+            "cache_hit": false,
+            "request_id": 2,
+            "scan_metrics": {
+              "byte_scope": "duckomo_file_interface",
+              "elapsed_ms": 5977,
+              "file_read_calls": 1,
+              "objects_completed": 1,
+              "remote_bytes": 17760,
+              "transport_bytes": null
+            },
+            "snapshot": {
+              "bytes": 3429,
+              "canonical_request_hash": "375b7dfe972d1aeebdb8c63a77047585a2feaaf8e6ff96a3fc014ff696e79f27",
+              "created_at": "2026-12-12T04:31:09Z",
+              "parquet_sha256": "83374521d18852080b386bc35c3f390de14b57607a012f796395a7365969434b",
+              "revision": 1,
+              "rows": 441,
+              "snapshot_id": "snap-375b7dfe972d1aeebdb8c63a77047585a2feaaf8e6ff96a3fc014ff696e79f27-e128d9ca-cff2-44b3-a889-11130c3a6dff",
+              "snapshot_kind": "archive_grid_hourly"
+            }
+          }
+        ],
+        "same_snapshot": true,
+        "status": "pass"
+      },
+      {
+        "cache_hits": 1,
+        "errors": [
+          null,
+          null
+        ],
+        "results": [
+          {
+            "cache_hit": true,
+            "request_id": 2,
+            "scan_metrics": {
+              "cache_hit": true,
+              "file_read_calls": 0,
+              "remote_bytes": 0
+            },
+            "snapshot": {
+              "bytes": 3476,
+              "canonical_request_hash": "e3ad4c7f2afa507e758f81820955c74160fd0d5091c253c4fc0d6e180d01fee6",
+              "created_at": "2026-12-12T04:31:14Z",
+              "parquet_sha256": "54a0d2ada91b67ba751222e806f24a7e1d025856ec4c0ba87f1138be8bbd5253",
+              "revision": 1,
+              "rows": 441,
+              "snapshot_id": "snap-e3ad4c7f2afa507e758f81820955c74160fd0d5091c253c4fc0d6e180d01fee6-d5974b60-aede-4f40-ac76-3522e23a1135",
+              "snapshot_kind": "archive_grid_hourly"
+            }
+          },
+          {
+            "cache_hit": false,
+            "request_id": 2,
+            "scan_metrics": {
+              "byte_scope": "duckomo_file_interface",
+              "elapsed_ms": 4526,
+              "file_read_calls": 1,
+              "objects_completed": 1,
+              "remote_bytes": 19335,
+              "transport_bytes": null
+            },
+            "snapshot": {
+              "bytes": 3476,
+              "canonical_request_hash": "e3ad4c7f2afa507e758f81820955c74160fd0d5091c253c4fc0d6e180d01fee6",
+              "created_at": "2026-12-12T04:31:14Z",
+              "parquet_sha256": "54a0d2ada91b67ba751222e806f24a7e1d025856ec4c0ba87f1138be8bbd5253",
+              "revision": 1,
+              "rows": 441,
+              "snapshot_id": "snap-e3ad4c7f2afa507e758f81820955c74160fd0d5091c253c4fc0d6e180d01fee6-d5974b60-aede-4f40-ac76-3522e23a1135",
+              "snapshot_kind": "archive_grid_hourly"
+            }
+          }
+        ],
+        "same_snapshot": true,
+        "status": "pass"
+      },
+      {
+        "cache_hits": 1,
+        "errors": [
+          null,
+          null
+        ],
+        "results": [
+          {
+            "cache_hit": true,
+            "request_id": 2,
+            "scan_metrics": {
+              "cache_hit": true,
+              "file_read_calls": 0,
+              "remote_bytes": 0
+            },
+            "snapshot": {
+              "bytes": 3491,
+              "canonical_request_hash": "21a6e7920d04afb8eeb432de829bb671bb72c2577572f0ab2e1f9bb8a313eb85",
+              "created_at": "2026-12-12T04:31:25Z",
+              "parquet_sha256": "47d7d8c5faaa558e34d82ee23cb3f7f2c89bd7772a33162d76d9c8d322b856a9",
+              "revision": 1,
+              "rows": 441,
+              "snapshot_id": "snap-21a6e7920d04afb8eeb432de829bb671bb72c2577572f0ab2e1f9bb8a313eb85-94fe5086-4124-4330-a4a4-e948408df4b0",
+              "snapshot_kind": "archive_grid_hourly"
+            }
+          },
+          {
+            "cache_hit": false,
+            "request_id": 2,
+            "scan_metrics": {
+              "byte_scope": "duckomo_file_interface",
+              "elapsed_ms": 11139,
+              "file_read_calls": 2,
+              "objects_completed": 2,
+              "remote_bytes": 38499,
+              "transport_bytes": null
+            },
+            "snapshot": {
+              "bytes": 3491,
+              "canonical_request_hash": "21a6e7920d04afb8eeb432de829bb671bb72c2577572f0ab2e1f9bb8a313eb85",
+              "created_at": "2026-12-12T04:31:25Z",
+              "parquet_sha256": "47d7d8c5faaa558e34d82ee23cb3f7f2c89bd7772a33162d76d9c8d322b856a9",
+              "revision": 1,
+              "rows": 441,
+              "snapshot_id": "snap-21a6e7920d04afb8eeb432de829bb671bb72c2577572f0ab2e1f9bb8a313eb85-94fe5086-4124-4330-a4a4-e948408df4b0",
+              "snapshot_kind": "archive_grid_hourly"
+            }
+          }
+        ],
+        "same_snapshot": true,
+        "status": "pass"
+      },
+      {
+        "cache_hits": 1,
+        "errors": [
+          null,
+          null
+        ],
+        "results": [
+          {
+            "cache_hit": true,
+            "request_id": 2,
+            "scan_metrics": {
+              "cache_hit": true,
+              "file_read_calls": 0,
+              "remote_bytes": 0
+            },
+            "snapshot": {
+              "bytes": 3393,
+              "canonical_request_hash": "0a36942c29ec2e04f26193f2ec6b77897ab01e9f12f22cd00f7f8749068fa73c",
+              "created_at": "2026-12-12T04:31:30Z",
+              "parquet_sha256": "628e85b28a4b70c55e43d3fdf576ba5ae2dc0813d5cfe66af34a335f026fa216",
+              "revision": 1,
+              "rows": 441,
+              "snapshot_id": "snap-0a36942c29ec2e04f26193f2ec6b77897ab01e9f12f22cd00f7f8749068fa73c-3b485ac3-6925-41e8-b83a-a063be09768c",
+              "snapshot_kind": "archive_grid_hourly"
+            }
+          },
+          {
+            "cache_hit": false,
+            "request_id": 2,
+            "scan_metrics": {
+              "byte_scope": "duckomo_file_interface",
+              "elapsed_ms": 4029,
+              "file_read_calls": 1,
+              "objects_completed": 1,
+              "remote_bytes": 17775,
+              "transport_bytes": null
+            },
+            "snapshot": {
+              "bytes": 3393,
+              "canonical_request_hash": "0a36942c29ec2e04f26193f2ec6b77897ab01e9f12f22cd00f7f8749068fa73c",
+              "created_at": "2026-12-12T04:31:30Z",
+              "parquet_sha256": "628e85b28a4b70c55e43d3fdf576ba5ae2dc0813d5cfe66af34a335f026fa216",
+              "revision": 1,
+              "rows": 441,
+              "snapshot_id": "snap-0a36942c29ec2e04f26193f2ec6b77897ab01e9f12f22cd00f7f8749068fa73c-3b485ac3-6925-41e8-b83a-a063be09768c",
+              "snapshot_kind": "archive_grid_hourly"
+            }
+          }
+        ],
+        "same_snapshot": true,
+        "status": "pass"
+      },
+      {
+        "cache_hits": 1,
+        "errors": [
+          null,
+          null
+        ],
+        "results": [
+          {
+            "cache_hit": true,
+            "request_id": 2,
+            "scan_metrics": {
+              "cache_hit": true,
+              "file_read_calls": 0,
+              "remote_bytes": 0
+            },
+            "snapshot": {
+              "bytes": 3546,
+              "canonical_request_hash": "9d915a5a456df5c4e966c5bf53646ebe3cd15a705d2b0b0cb5a22390f9e0c576",
+              "created_at": "2026-12-12T04:31:36Z",
+              "parquet_sha256": "aa2972c7fcd9040e81f05de44d8926e782b74ff87d654f50b50f8fb4d5294230",
+              "revision": 1,
+              "rows": 441,
+              "snapshot_id": "snap-9d915a5a456df5c4e966c5bf53646ebe3cd15a705d2b0b0cb5a22390f9e0c576-3264ec4c-b32c-4fee-a692-773331343833",
+              "snapshot_kind": "archive_grid_hourly"
+            }
+          },
+          {
+            "cache_hit": false,
+            "request_id": 2,
+            "scan_metrics": {
+              "byte_scope": "duckomo_file_interface",
+              "elapsed_ms": 5450,
+              "file_read_calls": 1,
+              "objects_completed": 1,
+              "remote_bytes": 19065,
+              "transport_bytes": null
+            },
+            "snapshot": {
+              "bytes": 3546,
+              "canonical_request_hash": "9d915a5a456df5c4e966c5bf53646ebe3cd15a705d2b0b0cb5a22390f9e0c576",
+              "created_at": "2026-12-12T04:31:36Z",
+              "parquet_sha256": "aa2972c7fcd9040e81f05de44d8926e782b74ff87d654f50b50f8fb4d5294230",
+              "revision": 1,
+              "rows": 441,
+              "snapshot_id": "snap-9d915a5a456df5c4e966c5bf53646ebe3cd15a705d2b0b0cb5a22390f9e0c576-3264ec4c-b32c-4fee-a692-773331343833",
+              "snapshot_kind": "archive_grid_hourly"
+            }
+          }
+        ],
+        "same_snapshot": true,
+        "status": "pass"
+      },
+      {
+        "cache_hits": 1,
+        "errors": [
+          null,
+          null
+        ],
+        "results": [
+          {
+            "cache_hit": false,
+            "request_id": 2,
+            "scan_metrics": {
+              "byte_scope": "duckomo_file_interface",
+              "elapsed_ms": 4772,
+              "file_read_calls": 1,
+              "objects_completed": 1,
+              "remote_bytes": 19317,
+              "transport_bytes": null
+            },
+            "snapshot": {
+              "bytes": 3454,
+              "canonical_request_hash": "2495dabb789146f18af23c4bd082561470e7623934ba23f6ed891b346b01d386",
+              "created_at": "2026-12-12T04:31:41Z",
+              "parquet_sha256": "8765aa9df1c382888a0478fa517030911fd6914e134b099ec51551783909fcc8",
+              "revision": 1,
+              "rows": 441,
+              "snapshot_id": "snap-2495dabb789146f18af23c4bd082561470e7623934ba23f6ed891b346b01d386-71c5dc76-c955-4fa8-bbed-d67b01004ec7",
+              "snapshot_kind": "archive_grid_hourly"
+            }
+          },
+          {
+            "cache_hit": true,
+            "request_id": 2,
+            "scan_metrics": {
+              "cache_hit": true,
+              "file_read_calls": 0,
+              "remote_bytes": 0
+            },
+            "snapshot": {
+              "bytes": 3454,
+              "canonical_request_hash": "2495dabb789146f18af23c4bd082561470e7623934ba23f6ed891b346b01d386",
+              "created_at": "2026-12-12T04:31:41Z",
+              "parquet_sha256": "8765aa9df1c382888a0478fa517030911fd6914e134b099ec51551783909fcc8",
+              "revision": 1,
+              "rows": 441,
+              "snapshot_id": "snap-2495dabb789146f18af23c4bd082561470e7623934ba23f6ed891b346b01d386-71c5dc76-c955-4fa8-bbed-d67b01004ec7",
+              "snapshot_kind": "archive_grid_hourly"
+            }
+          }
+        ],
+        "same_snapshot": true,
+        "status": "pass"
+      },
+      {
+        "cache_hits": 1,
+        "errors": [
+          null,
+          null
+        ],
+        "results": [
+          {
+            "cache_hit": true,
+            "request_id": 2,
+            "scan_metrics": {
+              "cache_hit": true,
+              "file_read_calls": 0,
+              "remote_bytes": 0
+            },
+            "snapshot": {
+              "bytes": 3633,
+              "canonical_request_hash": "9d352fbe6d4ea6a731a4dc374895bacf22ef941c2661fd4a269c59107e991be3",
+              "created_at": "2026-12-12T04:31:48Z",
+              "parquet_sha256": "fc9cb4e93480a590ed62e7ccee7b045d35e2bde76971a7c1016f976f38f7e776",
+              "revision": 1,
+              "rows": 441,
+              "snapshot_id": "snap-9d352fbe6d4ea6a731a4dc374895bacf22ef941c2661fd4a269c59107e991be3-0ba500e6-15cd-4002-bfb9-20681b1db3fd",
+              "snapshot_kind": "archive_grid_hourly"
+            }
+          },
+          {
+            "cache_hit": false,
+            "request_id": 2,
+            "scan_metrics": {
+              "byte_scope": "duckomo_file_interface",
+              "elapsed_ms": 5631,
+              "file_read_calls": 1,
+              "objects_completed": 1,
+              "remote_bytes": 20481,
+              "transport_bytes": null
+            },
+            "snapshot": {
+              "bytes": 3633,
+              "canonical_request_hash": "9d352fbe6d4ea6a731a4dc374895bacf22ef941c2661fd4a269c59107e991be3",
+              "created_at": "2026-12-12T04:31:48Z",
+              "parquet_sha256": "fc9cb4e93480a590ed62e7ccee7b045d35e2bde76971a7c1016f976f38f7e776",
+              "revision": 1,
+              "rows": 441,
+              "snapshot_id": "snap-9d352fbe6d4ea6a731a4dc374895bacf22ef941c2661fd4a269c59107e991be3-0ba500e6-15cd-4002-bfb9-20681b1db3fd",
+              "snapshot_kind": "archive_grid_hourly"
+            }
+          }
+        ],
+        "same_snapshot": true,
+        "status": "pass"
+      },
+      {
+        "cache_hits": 1,
+        "errors": [
+          null,
+          null
+        ],
+        "results": [
+          {
+            "cache_hit": true,
+            "request_id": 2,
+            "scan_metrics": {
+              "cache_hit": true,
+              "file_read_calls": 0,
+              "remote_bytes": 0
+            },
+            "snapshot": {
+              "bytes": 3601,
+              "canonical_request_hash": "ec9916bad7173505d57afbf0cd8f2cd8a84deae478118e4cf53735382da9ba0a",
+              "created_at": "2026-12-12T04:31:53Z",
+              "parquet_sha256": "3191af98a0f34bb2c7794fd691cde604df781a41ae6e53730de925d8b96557f0",
+              "revision": 1,
+              "rows": 441,
+              "snapshot_id": "snap-ec9916bad7173505d57afbf0cd8f2cd8a84deae478118e4cf53735382da9ba0a-1eed4659-a823-4b08-b98c-b7a765e824f2",
+              "snapshot_kind": "archive_grid_hourly"
+            }
+          },
+          {
+            "cache_hit": false,
+            "request_id": 2,
+            "scan_metrics": {
+              "byte_scope": "duckomo_file_interface",
+              "elapsed_ms": 4820,
+              "file_read_calls": 1,
+              "objects_completed": 1,
+              "remote_bytes": 20481,
+              "transport_bytes": null
+            },
+            "snapshot": {
+              "bytes": 3601,
+              "canonical_request_hash": "ec9916bad7173505d57afbf0cd8f2cd8a84deae478118e4cf53735382da9ba0a",
+              "created_at": "2026-12-12T04:31:53Z",
+              "parquet_sha256": "3191af98a0f34bb2c7794fd691cde604df781a41ae6e53730de925d8b96557f0",
+              "revision": 1,
+              "rows": 441,
+              "snapshot_id": "snap-ec9916bad7173505d57afbf0cd8f2cd8a84deae478118e4cf53735382da9ba0a-1eed4659-a823-4b08-b98c-b7a765e824f2",
+              "snapshot_kind": "archive_grid_hourly"
+            }
+          }
+        ],
+        "same_snapshot": true,
+        "status": "pass"
+      },
+      {
+        "cache_hits": 1,
+        "errors": [
+          null,
+          null
+        ],
+        "results": [
+          {
+            "cache_hit": true,
+            "request_id": 2,
+            "scan_metrics": {
+              "cache_hit": true,
+              "file_read_calls": 0,
+              "remote_bytes": 0
+            },
+            "snapshot": {
+              "bytes": 3363,
+              "canonical_request_hash": "5792e375ccd087b256f3431b4d846e7aa3f841a385045d91db924a72cc36364b",
+              "created_at": "2026-12-12T04:31:58Z",
+              "parquet_sha256": "9f7085376420be6a0fbcf7d74d80216a2d9218cef2bb7616e3694bc61d9da9a2",
+              "revision": 1,
+              "rows": 441,
+              "snapshot_id": "snap-5792e375ccd087b256f3431b4d846e7aa3f841a385045d91db924a72cc36364b-0e57b8d0-b9cc-44cd-af75-a06217d5e476",
+              "snapshot_kind": "archive_grid_hourly"
+            }
+          },
+          {
+            "cache_hit": false,
+            "request_id": 2,
+            "scan_metrics": {
+              "byte_scope": "duckomo_file_interface",
+              "elapsed_ms": 4408,
+              "file_read_calls": 1,
+              "objects_completed": 1,
+              "remote_bytes": 17760,
+              "transport_bytes": null
+            },
+            "snapshot": {
+              "bytes": 3363,
+              "canonical_request_hash": "5792e375ccd087b256f3431b4d846e7aa3f841a385045d91db924a72cc36364b",
+              "created_at": "2026-12-12T04:31:58Z",
+              "parquet_sha256": "9f7085376420be6a0fbcf7d74d80216a2d9218cef2bb7616e3694bc61d9da9a2",
+              "revision": 1,
+              "rows": 441,
+              "snapshot_id": "snap-5792e375ccd087b256f3431b4d846e7aa3f841a385045d91db924a72cc36364b-0e57b8d0-b9cc-44cd-af75-a06217d5e476",
+              "snapshot_kind": "archive_grid_hourly"
+            }
+          }
+        ],
+        "same_snapshot": true,
+        "status": "pass"
+      }
+    ],
+    "cumulative_late_object_crossing": [
+      {
+        "byte_limit": 28034,
+        "crossing": {
+          "byte_budget_exceeded": true,
+          "file_interface_bytes": 33371,
+          "objects_completed": 2,
+          "objects_planned": 2,
+          "remote_bytes": 33371,
+          "transport_bytes": null
+        },
+        "failure": "{\"kind\": {\"detail\": \"max_remote_bytes: observed 33371, allowed 28034\", \"kind\": \"budget_exceeded\"}, \"message\": \"max_remote_bytes: observed 33371, allowed 28034\", \"request_id\": 3}",
+        "first_object_bytes": 19842,
+        "status": "pass"
+      },
+      {
+        "byte_limit": 25911,
+        "crossing": {
+          "byte_budget_exceeded": true,
+          "file_interface_bytes": 35494,
+          "objects_completed": 2,
+          "objects_planned": 2,
+          "remote_bytes": 35494,
+          "transport_bytes": null
+        },
+        "failure": "{\"kind\": {\"detail\": \"max_remote_bytes: observed 35494, allowed 25911\", \"kind\": \"budget_exceeded\"}, \"message\": \"max_remote_bytes: observed 35494, allowed 25911\", \"request_id\": 5}",
+        "first_object_bytes": 17719,
+        "status": "pass"
+      },
+      {
+        "byte_limit": 25911,
+        "crossing": {
+          "byte_budget_exceeded": true,
+          "file_interface_bytes": 29219,
+          "objects_completed": 2,
+          "objects_planned": 2,
+          "remote_bytes": 29219,
+          "transport_bytes": null
+        },
+        "failure": "{\"kind\": {\"detail\": \"max_remote_bytes: observed 29219, allowed 25911\", \"kind\": \"budget_exceeded\"}, \"message\": \"max_remote_bytes: observed 29219, allowed 25911\", \"request_id\": 7}",
+        "first_object_bytes": 17719,
+        "status": "pass"
+      },
+      {
+        "byte_limit": 25911,
+        "crossing": {
+          "byte_budget_exceeded": true,
+          "file_interface_bytes": 33571,
+          "objects_completed": 2,
+          "objects_planned": 2,
+          "remote_bytes": 33571,
+          "transport_bytes": null
+        },
+        "failure": "{\"kind\": {\"detail\": \"max_remote_bytes: observed 33571, allowed 25911\", \"kind\": \"budget_exceeded\"}, \"message\": \"max_remote_bytes: observed 33571, allowed 25911\", \"request_id\": 9}",
+        "first_object_bytes": 17719,
+        "status": "pass"
+      },
+      {
+        "byte_limit": 25911,
+        "crossing": {
+          "byte_budget_exceeded": true,
+          "file_interface_bytes": 29635,
+          "objects_completed": 2,
+          "objects_planned": 2,
+          "remote_bytes": 29635,
+          "transport_bytes": null
+        },
+        "failure": "{\"kind\": {\"detail\": \"max_remote_bytes: observed 29635, allowed 25911\", \"kind\": \"budget_exceeded\"}, \"message\": \"max_remote_bytes: observed 29635, allowed 25911\", \"request_id\": 11}",
+        "first_object_bytes": 17719,
+        "status": "pass"
+      },
+      {
+        "byte_limit": 23788,
+        "crossing": {
+          "byte_budget_exceeded": true,
+          "file_interface_bytes": 29635,
+          "objects_completed": 2,
+          "objects_planned": 2,
+          "remote_bytes": 29635,
+          "transport_bytes": null
+        },
+        "failure": "{\"kind\": {\"detail\": \"max_remote_bytes: observed 29635, allowed 23788\", \"kind\": \"budget_exceeded\"}, \"message\": \"max_remote_bytes: observed 29635, allowed 23788\", \"request_id\": 13}",
+        "first_object_bytes": 15596,
+        "status": "pass"
+      },
+      {
+        "byte_limit": 23788,
+        "crossing": {
+          "byte_budget_exceeded": true,
+          "file_interface_bytes": 31758,
+          "objects_completed": 2,
+          "objects_planned": 2,
+          "remote_bytes": 31758,
+          "transport_bytes": null
+        },
+        "failure": "{\"kind\": {\"detail\": \"max_remote_bytes: observed 31758, allowed 23788\", \"kind\": \"budget_exceeded\"}, \"message\": \"max_remote_bytes: observed 31758, allowed 23788\", \"request_id\": 15}",
+        "first_object_bytes": 15596,
+        "status": "pass"
+      },
+      {
+        "byte_limit": 23788,
+        "crossing": {
+          "byte_budget_exceeded": true,
+          "file_interface_bytes": 29635,
+          "objects_completed": 2,
+          "objects_planned": 2,
+          "remote_bytes": 29635,
+          "transport_bytes": null
+        },
+        "failure": "{\"kind\": {\"detail\": \"max_remote_bytes: observed 29635, allowed 23788\", \"kind\": \"budget_exceeded\"}, \"message\": \"max_remote_bytes: observed 29635, allowed 23788\", \"request_id\": 17}",
+        "first_object_bytes": 15596,
+        "status": "pass"
+      },
+      {
+        "byte_limit": 23788,
+        "crossing": {
+          "byte_budget_exceeded": true,
+          "file_interface_bytes": 33626,
+          "objects_completed": 2,
+          "objects_planned": 2,
+          "remote_bytes": 33626,
+          "transport_bytes": null
+        },
+        "failure": "{\"kind\": {\"detail\": \"max_remote_bytes: observed 33626, allowed 23788\", \"kind\": \"budget_exceeded\"}, \"message\": \"max_remote_bytes: observed 33626, allowed 23788\", \"request_id\": 19}",
+        "first_object_bytes": 15596,
+        "status": "pass"
+      },
+      {
+        "byte_limit": 23788,
+        "crossing": {
+          "byte_budget_exceeded": true,
+          "file_interface_bytes": 33626,
+          "objects_completed": 2,
+          "objects_planned": 2,
+          "remote_bytes": 33626,
+          "transport_bytes": null
+        },
+        "failure": "{\"kind\": {\"detail\": \"max_remote_bytes: observed 33626, allowed 23788\", \"kind\": \"budget_exceeded\"}, \"message\": \"max_remote_bytes: observed 33626, allowed 23788\", \"request_id\": 21}",
+        "first_object_bytes": 15596,
+        "status": "pass"
+      }
+    ],
+    "deadline": [
+      {
+        "deadline_bound_ms": 10000,
+        "deadline_budget_s": 1,
+        "elapsed_ms": 1191.0262145102024,
+        "expected": "max_duration_s",
+        "failure": "{\"kind\": {\"detail\": \"max_duration_s exceeded during remote read\", \"kind\": \"budget_exceeded\"}, \"message\": \"max_duration_s exceeded during remote read\", \"request_id\": 2}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 0,
+              "objects_completed": 0,
+              "remote_bytes": 0,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          }
+        ],
+        "status": "pass",
+        "typed_budget_exceeded": true
+      },
+      {
+        "deadline_bound_ms": 10000,
+        "deadline_budget_s": 1,
+        "elapsed_ms": 1227.7042046189308,
+        "expected": "max_duration_s",
+        "failure": "{\"kind\": {\"detail\": \"max_duration_s exceeded during remote read\", \"kind\": \"budget_exceeded\"}, \"message\": \"max_duration_s exceeded during remote read\", \"request_id\": 3}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 0,
+              "objects_completed": 0,
+              "remote_bytes": 0,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          }
+        ],
+        "status": "pass",
+        "typed_budget_exceeded": true
+      },
+      {
+        "deadline_bound_ms": 10000,
+        "deadline_budget_s": 1,
+        "elapsed_ms": 1052.1333776414394,
+        "expected": "max_duration_s",
+        "failure": "{\"kind\": {\"detail\": \"max_duration_s exceeded during remote read\", \"kind\": \"budget_exceeded\"}, \"message\": \"max_duration_s exceeded during remote read\", \"request_id\": 4}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 0,
+              "objects_completed": 0,
+              "remote_bytes": 0,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          }
+        ],
+        "status": "pass",
+        "typed_budget_exceeded": true
+      },
+      {
+        "deadline_bound_ms": 10000,
+        "deadline_budget_s": 1,
+        "elapsed_ms": 1214.1532264649868,
+        "expected": "max_duration_s",
+        "failure": "{\"kind\": {\"detail\": \"max_duration_s exceeded during remote read\", \"kind\": \"budget_exceeded\"}, \"message\": \"max_duration_s exceeded during remote read\", \"request_id\": 5}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 0,
+              "objects_completed": 0,
+              "remote_bytes": 0,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          }
+        ],
+        "status": "pass",
+        "typed_budget_exceeded": true
+      },
+      {
+        "deadline_bound_ms": 10000,
+        "deadline_budget_s": 1,
+        "elapsed_ms": 1228.9134003221989,
+        "expected": "max_duration_s",
+        "failure": "{\"kind\": {\"detail\": \"max_duration_s exceeded during remote read\", \"kind\": \"budget_exceeded\"}, \"message\": \"max_duration_s exceeded during remote read\", \"request_id\": 6}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 0,
+              "objects_completed": 0,
+              "remote_bytes": 0,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          }
+        ],
+        "status": "pass",
+        "typed_budget_exceeded": true
+      },
+      {
+        "deadline_bound_ms": 10000,
+        "deadline_budget_s": 1,
+        "elapsed_ms": 1127.1816957741976,
+        "expected": "max_duration_s",
+        "failure": "{\"kind\": {\"detail\": \"max_duration_s exceeded during remote read\", \"kind\": \"budget_exceeded\"}, \"message\": \"max_duration_s exceeded during remote read\", \"request_id\": 7}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 0,
+              "objects_completed": 0,
+              "remote_bytes": 0,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          }
+        ],
+        "status": "pass",
+        "typed_budget_exceeded": true
+      },
+      {
+        "deadline_bound_ms": 10000,
+        "deadline_budget_s": 1,
+        "elapsed_ms": 1246.7573219910264,
+        "expected": "max_duration_s",
+        "failure": "{\"kind\": {\"detail\": \"max_duration_s exceeded during remote read\", \"kind\": \"budget_exceeded\"}, \"message\": \"max_duration_s exceeded during remote read\", \"request_id\": 8}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 0,
+              "objects_completed": 0,
+              "remote_bytes": 0,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          }
+        ],
+        "status": "pass",
+        "typed_budget_exceeded": true
+      },
+      {
+        "deadline_bound_ms": 10000,
+        "deadline_budget_s": 1,
+        "elapsed_ms": 1207.3118025436997,
+        "expected": "max_duration_s",
+        "failure": "{\"kind\": {\"detail\": \"max_duration_s exceeded during remote read\", \"kind\": \"budget_exceeded\"}, \"message\": \"max_duration_s exceeded during remote read\", \"request_id\": 9}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 0,
+              "objects_completed": 0,
+              "remote_bytes": 0,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          }
+        ],
+        "status": "pass",
+        "typed_budget_exceeded": true
+      },
+      {
+        "deadline_bound_ms": 10000,
+        "deadline_budget_s": 1,
+        "elapsed_ms": 1288.5954696685076,
+        "expected": "max_duration_s",
+        "failure": "{\"kind\": {\"detail\": \"max_duration_s exceeded during remote read\", \"kind\": \"budget_exceeded\"}, \"message\": \"max_duration_s exceeded during remote read\", \"request_id\": 10}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 0,
+              "objects_completed": 0,
+              "remote_bytes": 0,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          }
+        ],
+        "status": "pass",
+        "typed_budget_exceeded": true
+      },
+      {
+        "deadline_bound_ms": 10000,
+        "deadline_budget_s": 1,
+        "elapsed_ms": 1210.054568015039,
+        "expected": "max_duration_s",
+        "failure": "{\"kind\": {\"detail\": \"max_duration_s exceeded during remote read\", \"kind\": \"budget_exceeded\"}, \"message\": \"max_duration_s exceeded during remote read\", \"request_id\": 11}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          },
+          {
+            "details": {
+              "file_interface_bytes": 0,
+              "objects_completed": 0,
+              "remote_bytes": 0,
+              "transport_bytes": null
+            },
+            "stage": "reading"
+          }
+        ],
+        "status": "pass",
+        "typed_budget_exceeded": true
+      }
+    ],
+    "no_scan_after_byte_crossing": {
+      "detail": "each trial stopped after object one crossed the byte cap",
+      "passed_trials": 10,
+      "status": "pass",
+      "trials": 10
+    },
+    "offline_uncached": [
+      {
+        "elapsed_ms": 40.83368182182312,
+        "expected": "remote data unavailable",
+        "failure": "{\"kind\": {\"detail\": \"archive query failed: remote data unavailable: capability `remote` is unavailable: network access disabled by probe mode\", \"kind\": \"query\"}, \"message\": \"archive query failed: remote data unavailable: capability `remote` is unavailable: network access disabled by probe mode\", \"request_id\": 2}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          }
+        ],
+        "status": "pass"
+      },
+      {
+        "elapsed_ms": 41.27148445695639,
+        "expected": "remote data unavailable",
+        "failure": "{\"kind\": {\"detail\": \"archive query failed: remote data unavailable: capability `remote` is unavailable: network access disabled by probe mode\", \"kind\": \"query\"}, \"message\": \"archive query failed: remote data unavailable: capability `remote` is unavailable: network access disabled by probe mode\", \"request_id\": 3}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          }
+        ],
+        "status": "pass"
+      },
+      {
+        "elapsed_ms": 40.759953670203686,
+        "expected": "remote data unavailable",
+        "failure": "{\"kind\": {\"detail\": \"archive query failed: remote data unavailable: capability `remote` is unavailable: network access disabled by probe mode\", \"kind\": \"query\"}, \"message\": \"archive query failed: remote data unavailable: capability `remote` is unavailable: network access disabled by probe mode\", \"request_id\": 4}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          }
+        ],
+        "status": "pass"
+      },
+      {
+        "elapsed_ms": 40.5595013871789,
+        "expected": "remote data unavailable",
+        "failure": "{\"kind\": {\"detail\": \"archive query failed: remote data unavailable: capability `remote` is unavailable: network access disabled by probe mode\", \"kind\": \"query\"}, \"message\": \"archive query failed: remote data unavailable: capability `remote` is unavailable: network access disabled by probe mode\", \"request_id\": 5}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          }
+        ],
+        "status": "pass"
+      },
+      {
+        "elapsed_ms": 40.94862937927246,
+        "expected": "remote data unavailable",
+        "failure": "{\"kind\": {\"detail\": \"archive query failed: remote data unavailable: capability `remote` is unavailable: network access disabled by probe mode\", \"kind\": \"query\"}, \"message\": \"archive query failed: remote data unavailable: capability `remote` is unavailable: network access disabled by probe mode\", \"request_id\": 6}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          }
+        ],
+        "status": "pass"
+      },
+      {
+        "elapsed_ms": 40.94398953020573,
+        "expected": "remote data unavailable",
+        "failure": "{\"kind\": {\"detail\": \"archive query failed: remote data unavailable: capability `remote` is unavailable: network access disabled by probe mode\", \"kind\": \"query\"}, \"message\": \"archive query failed: remote data unavailable: capability `remote` is unavailable: network access disabled by probe mode\", \"request_id\": 7}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          }
+        ],
+        "status": "pass"
+      },
+      {
+        "elapsed_ms": 40.8977959305048,
+        "expected": "remote data unavailable",
+        "failure": "{\"kind\": {\"detail\": \"archive query failed: remote data unavailable: capability `remote` is unavailable: network access disabled by probe mode\", \"kind\": \"query\"}, \"message\": \"archive query failed: remote data unavailable: capability `remote` is unavailable: network access disabled by probe mode\", \"request_id\": 8}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          }
+        ],
+        "status": "pass"
+      },
+      {
+        "elapsed_ms": 40.72760138660669,
+        "expected": "remote data unavailable",
+        "failure": "{\"kind\": {\"detail\": \"archive query failed: remote data unavailable: capability `remote` is unavailable: network access disabled by probe mode\", \"kind\": \"query\"}, \"message\": \"archive query failed: remote data unavailable: capability `remote` is unavailable: network access disabled by probe mode\", \"request_id\": 9}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          }
+        ],
+        "status": "pass"
+      },
+      {
+        "elapsed_ms": 40.47244228422642,
+        "expected": "remote data unavailable",
+        "failure": "{\"kind\": {\"detail\": \"archive query failed: remote data unavailable: capability `remote` is unavailable: network access disabled by probe mode\", \"kind\": \"query\"}, \"message\": \"archive query failed: remote data unavailable: capability `remote` is unavailable: network access disabled by probe mode\", \"request_id\": 10}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          }
+        ],
+        "status": "pass"
+      },
+      {
+        "elapsed_ms": 40.50777107477188,
+        "expected": "remote data unavailable",
+        "failure": "{\"kind\": {\"detail\": \"archive query failed: remote data unavailable: capability `remote` is unavailable: network access disabled by probe mode\", \"kind\": \"query\"}, \"message\": \"archive query failed: remote data unavailable: capability `remote` is unavailable: network access disabled by probe mode\", \"request_id\": 11}",
+        "progress": [
+          {
+            "details": {
+              "estimated_output_rows": 441,
+              "objects_planned": 2
+            },
+            "stage": "planning"
+          }
+        ],
+        "status": "pass"
+      }
+    ],
+    "retry_and_cache": [
+      {
+        "first_snapshot_id": "snap-1cd4661a7921803a4603ff2a3df5dc702331a28243c4080f4a68d89f395183a9-25dbb8ee-96a6-4645-bad6-98f74962f600",
+        "second_cache_hit": true,
+        "second_remote_bytes": 0,
+        "second_snapshot_id": "snap-1cd4661a7921803a4603ff2a3df5dc702331a28243c4080f4a68d89f395183a9-25dbb8ee-96a6-4645-bad6-98f74962f600",
+        "status": "pass",
+        "trial": 0
+      },
+      {
+        "first_snapshot_id": "snap-8559aa838e236320fd475796c31f00c0b1ee56dcfc52c0a35863e25d181c016a-7a679341-dd13-4ea8-aafa-6c5d13fa1957",
+        "second_cache_hit": true,
+        "second_remote_bytes": 0,
+        "second_snapshot_id": "snap-8559aa838e236320fd475796c31f00c0b1ee56dcfc52c0a35863e25d181c016a-7a679341-dd13-4ea8-aafa-6c5d13fa1957",
+        "status": "pass",
+        "trial": 1
+      },
+      {
+        "first_snapshot_id": "snap-06f3fa9d3a9dabf9896a6dd15d5c93b78cc1959aa81a5982ffb58743ed985281-571aa403-1913-445a-b1a5-c781cfaa1f16",
+        "second_cache_hit": true,
+        "second_remote_bytes": 0,
+        "second_snapshot_id": "snap-06f3fa9d3a9dabf9896a6dd15d5c93b78cc1959aa81a5982ffb58743ed985281-571aa403-1913-445a-b1a5-c781cfaa1f16",
+        "status": "pass",
+        "trial": 2
+      },
+      {
+        "first_snapshot_id": "snap-afee0776f103f666f3e0434c3f65092db94d180ba53a9da97c91c64ca8b621de-a17ed958-2074-4502-a539-914e67f91fba",
+        "second_cache_hit": true,
+        "second_remote_bytes": 0,
+        "second_snapshot_id": "snap-afee0776f103f666f3e0434c3f65092db94d180ba53a9da97c91c64ca8b621de-a17ed958-2074-4502-a539-914e67f91fba",
+        "status": "pass",
+        "trial": 3
+      },
+      {
+        "first_snapshot_id": "snap-511cad6cdbb247d1f1336ed557fc2b4ea70f95f0c9156c0b644c24499dea0e56-cf14eb03-0c24-401e-bd29-abc0d0164177",
+        "second_cache_hit": true,
+        "second_remote_bytes": 0,
+        "second_snapshot_id": "snap-511cad6cdbb247d1f1336ed557fc2b4ea70f95f0c9156c0b644c24499dea0e56-cf14eb03-0c24-401e-bd29-abc0d0164177",
+        "status": "pass",
+        "trial": 4
+      },
+      {
+        "first_snapshot_id": "snap-a88ec7583ed2673fa2bfbcce0ed24e3d7cc0e961d35dfeb124afc20806644c6d-b5af9707-a49d-4838-a14e-de59a372cb17",
+        "second_cache_hit": true,
+        "second_remote_bytes": 0,
+        "second_snapshot_id": "snap-a88ec7583ed2673fa2bfbcce0ed24e3d7cc0e961d35dfeb124afc20806644c6d-b5af9707-a49d-4838-a14e-de59a372cb17",
+        "status": "pass",
+        "trial": 5
+      },
+      {
+        "first_snapshot_id": "snap-e8c25cebc2291066f4d81ebe4aa209751c81bc52fa4a7aced4820afb5d3eb69d-aff66ebb-005b-41c7-9a74-880e5a0ea062",
+        "second_cache_hit": true,
+        "second_remote_bytes": 0,
+        "second_snapshot_id": "snap-e8c25cebc2291066f4d81ebe4aa209751c81bc52fa4a7aced4820afb5d3eb69d-aff66ebb-005b-41c7-9a74-880e5a0ea062",
+        "status": "pass",
+        "trial": 6
+      },
+      {
+        "first_snapshot_id": "snap-42ec2956414d2e82c35811bd7362466cea6deb834471c6872918ddcd98e0029d-b6c89fa5-c1bb-4a89-b67b-ab6e0c3e0132",
+        "second_cache_hit": true,
+        "second_remote_bytes": 0,
+        "second_snapshot_id": "snap-42ec2956414d2e82c35811bd7362466cea6deb834471c6872918ddcd98e0029d-b6c89fa5-c1bb-4a89-b67b-ab6e0c3e0132",
+        "status": "pass",
+        "trial": 7
+      },
+      {
+        "first_snapshot_id": "snap-3b65e8472c5dd37f8d3c845b6a57ba9a25279aeab02d1988f75aaeacf188e652-61ae974f-f1ea-4a07-bc44-0183aab273d4",
+        "second_cache_hit": true,
+        "second_remote_bytes": 0,
+        "second_snapshot_id": "snap-3b65e8472c5dd37f8d3c845b6a57ba9a25279aeab02d1988f75aaeacf188e652-61ae974f-f1ea-4a07-bc44-0183aab273d4",
+        "status": "pass",
+        "trial": 8
+      },
+      {
+        "first_snapshot_id": "snap-0a3f2e19ceab6698be6d16516a2a918df031d22275d8c34136c5fc9dc6ba6fdd-b2519347-330e-4b6f-bd88-61bf09729479",
+        "second_cache_hit": true,
+        "second_remote_bytes": 0,
+        "second_snapshot_id": "snap-0a3f2e19ceab6698be6d16516a2a918df031d22275d8c34136c5fc9dc6ba6fdd-b2519347-330e-4b6f-bd88-61bf09729479",
+        "status": "pass",
+        "trial": 9
+      }
+    ],
+    "sigkill_mid_read": [
+      {
+        "elapsed_ms": 9667,
+        "owned_stages_after_retry": 0,
+        "owned_stages_before_restart": 1,
+        "previous_snapshot_readable_before_and_after": true,
+        "retry_snapshot_id": "snap-1cd4661a7921803a4603ff2a3df5dc702331a28243c4080f4a68d89f395183a9-6c57ed4b-a77d-4d6f-9ce1-d5426f20576b",
+        "sigkill": true,
+        "status": "pass",
+        "trial": 0
+      },
+      {
+        "elapsed_ms": 10537,
+        "owned_stages_after_retry": 0,
+        "owned_stages_before_restart": 1,
+        "previous_snapshot_readable_before_and_after": true,
+        "retry_snapshot_id": "snap-1cd4661a7921803a4603ff2a3df5dc702331a28243c4080f4a68d89f395183a9-4811f90a-2a94-4969-89a4-c319b066a714",
+        "sigkill": true,
+        "status": "pass",
+        "trial": 1
+      },
+      {
+        "elapsed_ms": 9914,
+        "owned_stages_after_retry": 0,
+        "owned_stages_before_restart": 1,
+        "previous_snapshot_readable_before_and_after": true,
+        "retry_snapshot_id": "snap-1cd4661a7921803a4603ff2a3df5dc702331a28243c4080f4a68d89f395183a9-1d97c877-3092-4e5d-bd54-4006fc50b061",
+        "sigkill": true,
+        "status": "pass",
+        "trial": 2
+      },
+      {
+        "elapsed_ms": 9860,
+        "owned_stages_after_retry": 0,
+        "owned_stages_before_restart": 1,
+        "previous_snapshot_readable_before_and_after": true,
+        "retry_snapshot_id": "snap-1cd4661a7921803a4603ff2a3df5dc702331a28243c4080f4a68d89f395183a9-f284f818-6b8c-4d81-ad8a-336581ce24a6",
+        "sigkill": true,
+        "status": "pass",
+        "trial": 3
+      },
+      {
+        "elapsed_ms": 11293,
+        "owned_stages_after_retry": 0,
+        "owned_stages_before_restart": 1,
+        "previous_snapshot_readable_before_and_after": true,
+        "retry_snapshot_id": "snap-1cd4661a7921803a4603ff2a3df5dc702331a28243c4080f4a68d89f395183a9-157513ea-ea68-4b9f-8ce7-d60042c62ff5",
+        "sigkill": true,
+        "status": "pass",
+        "trial": 4
+      },
+      {
+        "elapsed_ms": 13423,
+        "owned_stages_after_retry": 0,
+        "owned_stages_before_restart": 1,
+        "previous_snapshot_readable_before_and_after": true,
+        "retry_snapshot_id": "snap-1cd4661a7921803a4603ff2a3df5dc702331a28243c4080f4a68d89f395183a9-e5f2572f-b493-4533-8eb2-e81509eb7299",
+        "sigkill": true,
+        "status": "pass",
+        "trial": 5
+      },
+      {
+        "elapsed_ms": 10851,
+        "owned_stages_after_retry": 0,
+        "owned_stages_before_restart": 1,
+        "previous_snapshot_readable_before_and_after": true,
+        "retry_snapshot_id": "snap-1cd4661a7921803a4603ff2a3df5dc702331a28243c4080f4a68d89f395183a9-b18f579e-ba1f-45e3-8992-41028f152b5d",
+        "sigkill": true,
+        "status": "pass",
+        "trial": 6
+      },
+      {
+        "elapsed_ms": 10550,
+        "owned_stages_after_retry": 0,
+        "owned_stages_before_restart": 1,
+        "previous_snapshot_readable_before_and_after": true,
+        "retry_snapshot_id": "snap-1cd4661a7921803a4603ff2a3df5dc702331a28243c4080f4a68d89f395183a9-6c6368ea-001b-4cb3-9d1e-554b1eae0eb0",
+        "sigkill": true,
+        "status": "pass",
+        "trial": 7
+      },
+      {
+        "elapsed_ms": 9771,
+        "owned_stages_after_retry": 0,
+        "owned_stages_before_restart": 1,
+        "previous_snapshot_readable_before_and_after": true,
+        "retry_snapshot_id": "snap-1cd4661a7921803a4603ff2a3df5dc702331a28243c4080f4a68d89f395183a9-1c990dc9-0540-495c-8a7f-364e969148a0",
+        "sigkill": true,
+        "status": "pass",
+        "trial": 8
+      },
+      {
+        "elapsed_ms": 10157,
+        "owned_stages_after_retry": 0,
+        "owned_stages_before_restart": 1,
+        "previous_snapshot_readable_before_and_after": true,
+        "retry_snapshot_id": "snap-1cd4661a7921803a4603ff2a3df5dc702331a28243c4080f4a68d89f395183a9-57d5d713-44d7-4e77-a050-112c1a34a28b",
+        "sigkill": true,
+        "status": "pass",
+        "trial": 9
+      }
+    ],
+    "startup_recovery": [
+      {
+        "classified_incomplete": true,
+        "foreign_stage_preserved": true,
+        "owned_stage_removed": true,
+        "status": "pass"
+      },
+      {
+        "classified_incomplete": true,
+        "foreign_stage_preserved": true,
+        "owned_stage_removed": true,
+        "status": "pass"
+      },
+      {
+        "classified_incomplete": true,
+        "foreign_stage_preserved": true,
+        "owned_stage_removed": true,
+        "status": "pass"
+      },
+      {
+        "classified_incomplete": true,
+        "foreign_stage_preserved": true,
+        "owned_stage_removed": true,
+        "status": "pass"
+      },
+      {
+        "classified_incomplete": true,
+        "foreign_stage_preserved": true,
+        "owned_stage_removed": true,
+        "status": "pass"
+      },
+      {
+        "classified_incomplete": true,
+        "foreign_stage_preserved": true,
+        "owned_stage_removed": true,
+        "status": "pass"
+      },
+      {
+        "classified_incomplete": true,
+        "foreign_stage_preserved": true,
+        "owned_stage_removed": true,
+        "status": "pass"
+      },
+      {
+        "classified_incomplete": true,
+        "foreign_stage_preserved": true,
+        "owned_stage_removed": true,
+        "status": "pass"
+      },
+      {
+        "classified_incomplete": true,
+        "foreign_stage_preserved": true,
+        "owned_stage_removed": true,
+        "status": "pass"
+      },
+      {
+        "classified_incomplete": true,
+        "foreign_stage_preserved": true,
+        "owned_stage_removed": true,
+        "status": "pass"
+      }
+    ]
+  },
+  "limitations": [],
+  "required_trials_per_class": 10
+}

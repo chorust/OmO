@@ -1,0 +1,42 @@
+{
+  "v4": {
+    "max_ms": 234.78217236697674,
+    "network_mode": "no_network bootstrap; persistent worker; snapshot digest verification and Arrow IPC write included",
+    "p50_ms": 212.82760053873062,
+    "p95_ms": 233.39833598583937,
+    "page_bytes": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ],
+    "requests": 30,
+    "rows_per_page": 4096
+  }
+}

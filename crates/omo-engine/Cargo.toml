@@ -7,6 +7,7 @@ license.workspace = true
 
 [features]
 test-support = []
+test-fault-injection = []
 
 [dependencies]
 arrow.workspace = true
@@ -35,6 +36,36 @@ thiserror.workspace = true
 [[test]]
 name = "results"
 path = "tests/results.rs"
+
+[[test]]
+name = "spatial_inputs"
+path = "tests/spatial_inputs.rs"
+required-features = ["test-support"]
+
+[[test]]
+name = "spatial_smoke_local"
+path = "tests/spatial_smoke_local.rs"
+required-features = ["test-support"]
+
+[[test]]
+name = "spatial_aggregate"
+path = "tests/spatial_aggregate.rs"
+required-features = ["test-support"]
+
+[[test]]
+name = "perf_004_fixture"
+path = "tests/perf_004_fixture.rs"
+required-features = ["test-support"]
+
+[[test]]
+name = "snapshot_publish"
+path = "tests/snapshot_publish.rs"
+required-features = ["test-support", "test-fault-injection"]
+
+[[test]]
+name = "event_composite"
+path = "tests/event_composite.rs"
+required-features = ["test-support"]
 
 [[test]]
 name = "bootstrap"
