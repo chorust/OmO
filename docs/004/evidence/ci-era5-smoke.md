@@ -22,4 +22,17 @@ Result: `passed`.
 - Auxiliary registration staged the checked-in event CSV as 7 rows with SHA-256 `336d32440211899ca00d96e5ee288c863f6f8311cac5114d3b7f8e75c87600cf`.
 - Event composite: 50 rows from the checked-in event CSV; inspection verified parent and auxiliary lineage.
 
-The runner prints `skipped(network)` separately from `passed` and `failed`, uses a temporary data directory, verifies archive parent/boundary and composite parent/auxiliary lineage, and is wired into CI for Linux x86_64, Linux arm64, and macOS arm64. The GitHub-hosted matrix has not run from this workspace; hosted Linux x86_64 and macOS arm64 results remain pending. Linux arm64 passed on `lizhan-spark`, including after the in-flight deadline-interrupt fix. The bounded seam materialization reported 9,567 ms for 58,514 file-interface bytes over two objects in the latest candidate rerun using the same debug worker profile as CI. Intel Mac remains build-only.
+The runner prints `skipped(network)` separately from `passed` and `failed`, uses a temporary data directory, verifies archive parent/boundary and composite parent/auxiliary lineage, and is wired into CI for Linux x86_64, Linux arm64, and macOS arm64. The final GitHub-hosted matrix results for the current code candidate are recorded below; no V8 smoke platform was skipped for a source-network outage. Linux arm64 passed on `lizhan-spark`, including after the in-flight deadline-interrupt fix. The bounded seam materialization reported 9,567 ms for 58,514 file-interface bytes over two objects in the latest candidate rerun using the same debug worker profile as CI. Intel Mac remains build-only.
+
+## Hosted workflow run — 2026-12-13 (final code candidate)
+
+GitHub Actions [run 49093333459](https://github.com/chorust/OmO/actions/runs/49093333459) was triggered by `push` on candidate revision `18e49705c05c7ca9dd070462829ae9fa244b5f69` (`feature/004-era5-archive-cache-spatial-ci`) and concluded `success` across all four matrix jobs.
+
+| Runner | Build and locked tests | V8 result | Locked Duckomo artifact SHA-256 | Seam rows / file-interface bytes / elapsed |
+|---|---|---|---|---:|
+| Linux x86_64 (`linux_amd64`) | passed | passed | `13c4a6bc3db26a6b846dc189174c617f810db280d5c4cac760bf80185a833ac9` | 441 / 60,637 / 7,253 ms |
+| Linux arm64 (`linux_arm64`) | passed | passed | `8fc579a83eccd25729c7f345e70295e3b466d81a2aaeb34d3d2a59d277cb6c2e` | 441 / 51,319 / 5,912 ms |
+| macOS arm64 (`osx_arm64`) | passed | passed | `2b5b275f31d9cccbd55fac9ffd384d96f033c36a3c25795fec89e6ffa286168c` | 441 / 58,101 / 4,837 ms |
+| Intel Mac (`x86_64-apple-darwin`) | passed | intentionally skipped (build-only) | Not applicable; no artifact was fetched | — |
+
+All three V8 reports ended with `status: passed`. Each verified 4,752 grid seam rows, 1,056 station seam rows with exact direct-reader parity, 432 unpadded chunk rows, DJF and paired-wind parity, 325 seasonal snapshot rows, offline cache reuse with zero remote bytes, 52 polygon aggregate rows with parent/boundary lineage, and 50 event composite rows with parent/auxiliary lineage. Each rejected the unsupported 2020 SST request before remote reads and rejected projected CRS aggregation before publishing a snapshot. The M1 series and M2 map smoke steps also passed on all three smoke platforms. Intel Mac passed its locked workspace tests and boundary checks; the bootstrap, M1, M2 and V8 steps were skipped by the configured build-only matrix leg. None of the V8 smoke legs reported `skipped(network)`.
