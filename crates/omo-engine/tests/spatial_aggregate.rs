@@ -67,8 +67,9 @@ fn polygons_cover_boundary_and_fallback_emit_exact_local_aggregates() {
     let source = publish_snapshot(&conn, temp.path(), &key, side, &raw)
         .unwrap()
         .snapshot_id;
+    // All three cells fall inside this triangle's bounding box, but only (0,0) is covered.
     let boundary = temp.path().join("boundary.geojson");
-    fs::write(&boundary,r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"id":"covers","name":"Cover"},"geometry":{"type":"Polygon","coordinates":[[[-0.1,-0.1],[0.1,-0.1],[0.1,0.1],[-0.1,0.1],[-0.1,-0.1]]]}},{"type":"Feature","properties":{"id":"tiny","name":"Tiny"},"geometry":{"type":"Polygon","coordinates":[[[1.9,1.9],[2.1,1.9],[2.1,2.1],[1.9,2.1],[1.9,1.9]]]}}]}"#).unwrap();
+    fs::write(&boundary,r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"id":"covers","name":"Cover"},"geometry":{"type":"Polygon","coordinates":[[[-1.0,-1.0],[1.0,-1.0],[-1.0,1.0],[-1.0,-1.0]]]}},{"type":"Feature","properties":{"id":"tiny","name":"Tiny"},"geometry":{"type":"Polygon","coordinates":[[[1.9,1.9],[2.1,1.9],[2.1,2.1],[1.9,2.1],[1.9,1.9]]]}}]}"#).unwrap();
     let request = PolygonBoundarySpec {
         path: boundary.to_string_lossy().into_owned(),
         id_column: "id".into(),
@@ -120,6 +121,16 @@ fn polygons_cover_boundary_and_fallback_emit_exact_local_aggregates() {
         aggregate_side.scan_metrics.as_ref().unwrap()["remote_bytes"],
         0
     );
+    let refreshed = aggregate_polygons(
+        &mut conn,
+        temp.path(),
+        &source,
+        &request,
+        SmallPolygonPolicy::NearestCentroid,
+        true,
+    )
+    .unwrap();
+    assert_eq!(refreshed.snapshot.rows, 2);
     let edge_boundary = temp.path().join("boundary-edge.geojson");
     fs::write(&edge_boundary,r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"id":"edge"},"geometry":{"type":"Polygon","coordinates":[[[0,0],[1,0],[1,1],[0,1],[0,0]]]}}]}"#).unwrap();
     let edge_request = PolygonBoundarySpec {

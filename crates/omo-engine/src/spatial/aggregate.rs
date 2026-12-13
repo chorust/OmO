@@ -252,21 +252,30 @@ pub fn aggregate_polygons(
     let assigned = format!("{prefix}_assigned");
     connection
         .execute_batch(&format!(
-            "CREATE TEMP TABLE {p0} AS SELECT feature_id,feature_name,geom,ST_XMin(geom) min_lon,ST_XMax(geom) max_lon,ST_YMin(geom) min_lat,ST_YMax(geom) max_lat FROM (SELECT {id}::VARCHAR AS feature_id{name},{geom_expr} AS geom FROM {raw}) boundary; CREATE TEMP TABLE {cells} AS SELECT DISTINCT lat::DOUBLE lat,lon::DOUBLE lon FROM read_parquet({source_sql});"
+            "DROP TABLE IF EXISTS {assigned}; DROP TABLE IF EXISTS {covered}; DROP TABLE IF EXISTS {coverage_candidates}; DROP TABLE IF EXISTS {cells}; DROP TABLE IF EXISTS {p0}; CREATE TEMP TABLE {p0} AS SELECT feature_id,feature_name,geom,ST_XMin(geom) min_lon,ST_XMax(geom) max_lon,ST_YMin(geom) min_lat,ST_YMax(geom) max_lat FROM (SELECT {id}::VARCHAR AS feature_id{name},{geom_expr} AS geom FROM {raw}) boundary; CREATE TEMP TABLE {cells} AS SELECT DISTINCT lat::DOUBLE lat,lon::DOUBLE lon FROM read_parquet({source_sql});"
         ))
         .map_err(|e| SpatialError::Invalid(format!("polygon input setup failed: {e}")))?;
     // DuckDB 1.2.0's debug C API asserts for ST_Covers in a join/filter predicate.
     // Bound candidates numerically, project the exact predicate, then filter its stored flag.
-    connection
+    let candidates_result = connection.execute_batch(&format!(
+        "CREATE TEMP TABLE {coverage_candidates} AS SELECT p.feature_id,p.feature_name,c.lat,c.lon,ST_Covers(p.geom,ST_Point(c.lon,c.lat)) AS is_covered FROM {p0} p JOIN {cells} c ON c.lon BETWEEN p.min_lon AND p.max_lon AND c.lat BETWEEN p.min_lat AND p.max_lat;"
+    ));
+    if let Err(error) = candidates_result {
+        let _ = connection.execute_batch(&format!("DROP TABLE IF EXISTS {coverage_candidates};"));
+        return Err(SpatialError::Invalid(format!(
+            "polygon coverage evaluation failed: {error}"
+        )));
+    }
+    let covered_result = connection
         .execute_batch(&format!(
-            "CREATE TEMP TABLE {coverage_candidates} AS SELECT p.feature_id,p.feature_name,c.lat,c.lon,ST_Covers(p.geom,ST_Point(c.lon,c.lat)) AS is_covered FROM {p0} p JOIN {cells} c ON c.lon BETWEEN p.min_lon AND p.max_lon AND c.lat BETWEEN p.min_lat AND p.max_lat;"
+            "CREATE TEMP TABLE {covered} AS SELECT feature_id,feature_name,lat,lon,'covers'::VARCHAR match_method,0.0::DOUBLE distance_m FROM {coverage_candidates} WHERE is_covered;"
         ))
-        .map_err(|e| SpatialError::Invalid(format!("polygon coverage evaluation failed: {e}")))?;
-    connection
-        .execute_batch(&format!(
-            "CREATE TEMP TABLE {covered} AS SELECT feature_id,feature_name,lat,lon,'covers'::VARCHAR match_method,0.0::DOUBLE distance_m FROM {coverage_candidates} WHERE is_covered; DROP TABLE {coverage_candidates};"
-        ))
-        .map_err(|e| SpatialError::Invalid(format!("polygon coverage filtering failed: {e}")))?;
+        .map_err(|e| SpatialError::Invalid(format!("polygon coverage filtering failed: {e}")));
+    let candidate_cleanup_result = connection
+        .execute_batch(&format!("DROP TABLE IF EXISTS {coverage_candidates};"))
+        .map_err(|e| SpatialError::Invalid(format!("polygon candidate cleanup failed: {e}")));
+    covered_result?;
+    candidate_cleanup_result?;
     let nearest_sql = if nearest {
         format!(
             "CREATE TEMP TABLE {assigned} AS SELECT * FROM {covered} UNION ALL SELECT p.feature_id,p.feature_name,c.lat,c.lon,'nearest_centroid'::VARCHAR match_method,2*6371229.0*asin(sqrt(power(sin(radians(ST_Y(ST_Centroid(p.geom))-c.lat)/2),2)+cos(radians(c.lat))*cos(radians(ST_Y(ST_Centroid(p.geom))))*power(sin(radians(ST_X(ST_Centroid(p.geom))-c.lon)/2),2))) distance_m FROM {p0} p CROSS JOIN {cells} c WHERE NOT EXISTS(SELECT 1 FROM {covered} x WHERE x.feature_id=p.feature_id) QUALIFY row_number() OVER(PARTITION BY p.feature_id ORDER BY distance_m,c.lat,c.lon)=1;"
