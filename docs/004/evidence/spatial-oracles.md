@@ -8,7 +8,20 @@ Host: `lizhan-spark`, Linux arm64, Rust `1.100.0`.
 
 After installing `scripts/requirements-oracle.txt` in a temporary virtual environment, the independent Shapely/NumPy oracle passed both the 2-row edge/fallback case and the broader 4-feature province/basin GeoJSON fixture. The broader case uses six geographically aligned cells, including a boundary-covered province cell, both basin multipolygon islands, a nearest-centroid fallback, and a cell within the repaired self-intersecting feature. It compares exact counts and match methods plus all aggregate floating fields at `1e-5`; invalid geometry is independently repaired with Shapely `make_valid` before coverage calculation.
 
-The integration also round-trips the fixture boundary through GeoParquet, checks the 4-feature province-shaped polygon/basin multipolygon fixture, checks `ST_Covers` for cells on polygon boundaries and deterministic nearest-centroid tie resolution, and validates strict-empty and invalid geometry reject/make-valid behavior. It is ignored in debug builds because the pre-provisioned DuckDB spatial extension triggers an allocator assertion in that profile; release mode passes with the locked DuckDB dependency and local extension.
+The integration also round-trips the fixture boundary through GeoParquet, checks the 4-feature province-shaped polygon/basin multipolygon fixture, checks `ST_Covers` for cells on polygon boundaries and deterministic nearest-centroid tie resolution, and validates strict-empty and invalid geometry reject/make-valid behavior.
+
+## DuckDB debug allocator finding and mitigation
+
+A direct DuckDB C API query with `ST_Covers` as a join predicate reproduces the 1.2.0 debug allocator assertion without OmO's connection wrapper or any file-backed geometry:
+
+```sql
+SELECT p.feature_id
+FROM (VALUES ('covers', ST_GeomFromText('POLYGON((-0.1 -0.1,0.1 -0.1,0.1 0.1,-0.1 0.1,-0.1 -0.1))'))) p(feature_id,geom)
+JOIN (VALUES (0.0::DOUBLE,0.0::DOUBLE)) c(lat,lon)
+  ON ST_Covers(p.geom, ST_Point(c.lon,c.lat));
+```
+
+`duckdb_query` aborts with `allocation_count >= size` in `src/common/allocator/allocator.cpp:279`; a scalar `ST_Covers` projection and a materialized projection followed by filtering its boolean result pass. The polygon operator now precomputes inclusive geometry bounds, joins candidate cells on numeric ranges, projects `ST_Covers` into a temporary boolean column, and filters that materialized flag. The exact edge/fallback integration and the full locked workspace suite pass in debug with no test skip; release integration and both independent Shapely/NumPy oracles also pass. This avoids the failing join-predicate plan in the production path; it does not repair DuckDB's generic join-predicate issue. No upstream issue has been filed, and hosted CI for this follow-up revision is pending.
 
 ## Composite fixed and rolling baselines
 

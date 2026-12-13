@@ -16,10 +16,6 @@ use std::{collections::BTreeMap, fs};
 use tempfile::tempdir;
 
 #[test]
-#[cfg_attr(
-    debug_assertions,
-    ignore = "pre-provisioned DuckDB spatial extension triggers a debug-build allocator assertion; run this integration test in release mode"
-)]
 fn polygons_cover_boundary_and_fallback_emit_exact_local_aggregates() {
     let temp = tempdir().unwrap();
     let mut conn = new_unbootstrapped_conn().unwrap();
