@@ -351,6 +351,8 @@ def main() -> int:
             aggregate_id = aggregate["snapshot"]["snapshot_id"]
             assert aggregate["snapshot"]["rows"] > 0, aggregate
             aggregate_inspect = offline.request("snapshot_inspect", {"snapshot_id": aggregate_id}, timeout=60)
+            assert isinstance(aggregate.get("diagnostics"), list), aggregate
+            assert aggregate_inspect["sidecar"].get("engine") is not None, aggregate_inspect["sidecar"]
             aggregate_lineage = aggregate_inspect["sidecar"]["lineage"]
             assert aggregate_lineage["parent_snapshots"][0]["snapshot_id"] == seasonal_id, aggregate_lineage
             assert aggregate_lineage["boundary"] is not None, aggregate_lineage
@@ -372,20 +374,23 @@ def main() -> int:
             report["aux_register"] = {"row_count": auxiliary["table"]["row_count"],
                                       "sha256": auxiliary["table"]["sha256"]}
             composite = offline.request("event_composite", {
-                "source_snapshot_id": seasonal_id,
-                "value_column": "value",
-                "slice_column": "season",
-                "event_table": {"path_or_table_id": str((root / "fixtures/era5/events.csv").resolve()),
-                                "year_column": "year", "slice_column": "season", "filter": []},
-                "baseline": {"kind": "fixed_period", "start_year": 2018, "end_year": 2019},
-                "compute_rel_pct": True,
-                "min_baseline_abs": 1.0,
-                "zero_epsilon": 0.0,
-                "consistency": {"consistent_min_ratio": 0.75, "leaning_min_ratio": 0.5,
-                                "consistent_min_count": 2, "min_valid_events": 1},
-                "force_refresh": False,
+                "spec": {
+                    "source_snapshot_id": seasonal_id,
+                    "value_column": "value",
+                    "slice_column": "season",
+                    "event_table": {"path_or_table_id": str((root / "fixtures/era5/events.csv").resolve()),
+                                    "year_column": "year", "slice_column": "season", "filter": []},
+                    "baseline": {"kind": "fixed_period", "start_year": 2018, "end_year": 2019},
+                    "compute_rel_pct": True,
+                    "min_baseline_abs": 1.0,
+                    "zero_epsilon": 0.0,
+                    "consistency": {"consistent_min_ratio": 0.75, "leaning_min_ratio": 0.5,
+                                    "consistent_min_count": 2, "min_valid_events": 1},
+                    "force_refresh": False,
+                },
             }, timeout=args.timeout)
             assert composite["snapshot"]["rows"] > 0, composite
+            assert isinstance(composite.get("diagnostics"), list), composite
             composite_inspect = offline.request("snapshot_inspect", {"snapshot_id": composite["snapshot"]["snapshot_id"]}, timeout=60)
             composite_lineage = composite_inspect["sidecar"]["lineage"]
             assert composite_lineage["parent_snapshots"][0]["snapshot_id"] == seasonal_id, composite_lineage

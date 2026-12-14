@@ -1,5 +1,7 @@
 //! Isolated Duckomo v0.4.0 archive SQL routing. URIs originate only from catalog plans.
 
+use std::path::Path;
+
 use omo_protocol::{
     archive::{AdapterRoute, ArchiveSpatialScope, PlannedObjectSegment},
     series::CatalogEntry,
@@ -7,7 +9,13 @@ use omo_protocol::{
 };
 use thiserror::Error;
 
-use crate::{catalog::open_meteo_https, conn::BootstrappedConn, series::quote_sql_literal};
+use crate::{
+    catalog::open_meteo_https,
+    conn::BootstrappedConn,
+    series::{Station, normalize_longitude, quote_sql_literal, read_canonical_stations},
+};
+
+const STATION_BUFFER_DEGREES: f64 = 0.0001;
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum AdapterError {
@@ -128,7 +136,7 @@ impl ArchiveSqlAdapter for DuckomoV04Adapter {
                     return Err(AdapterError::InvalidCatalogValue);
                 }
                 if (lon_max - lon_min).abs() >= 360.0 {
-                    "TRUE".to_owned()
+                    format!("lat BETWEEN {lat_min} AND {lat_max}")
                 } else {
                     let normalize = |lon: f64| (lon + 180.0).rem_euclid(360.0) - 180.0;
                     let west = normalize(*lon_min);
@@ -164,11 +172,9 @@ impl ArchiveSqlAdapter for DuckomoV04Adapter {
                 if !stations_ref.starts_with('/') {
                     return Err(AdapterError::InvalidCatalogValue);
                 }
-                let regions =
-                    crate::series::archive_regions_sql(std::path::Path::new(stations_ref))
-                        .map_err(|_| AdapterError::InvalidCatalogValue)?;
+                let regions = archive_regions_sql(Path::new(stations_ref))?;
                 Ok(format!(
-                    "SELECT region_id AS station_id, valid_time, value, sampling.source_lat AS grid_lat, sampling.source_lon AS grid_lon, sampling.distance_m AS distance_m FROM read_om_regions({url}, regions := [{regions}], region_crs := 'grid_lonlat', method := 'nearest', domain := {domain}, dimensions := {dimensions}, axes := {{'time': {{'axis': 'time', 'start': TIMESTAMP {}, 'step': INTERVAL '{} seconds'}}}}, include_source := true) WHERE valid_time BETWEEN TIMESTAMP {start} AND TIMESTAMP {end} AND sampling.distance_m <= {max_distance_m}",
+                    "SELECT region_id AS station_id, valid_time, value, sampling.source_lat AS grid_lat, sampling.source_lon AS grid_lon, sampling.distance_m AS distance_m, om_source.object_version::VARCHAR AS object_version FROM read_om_regions({url}, regions := [{regions}], region_crs := 'grid_lonlat', method := 'nearest', domain := {domain}, dimensions := {dimensions}, axes := {{'time': {{'axis': 'time', 'start': TIMESTAMP {}, 'step': INTERVAL '{} seconds'}}}}, include_source := true) WHERE valid_time BETWEEN TIMESTAMP {start} AND TIMESTAMP {end} AND sampling.distance_m <= {max_distance_m}",
                     quote_sql_literal(
                         &segment.object_origin_utc[..19]
                             .replace('T', " ")
@@ -184,4 +190,41 @@ impl ArchiveSqlAdapter for DuckomoV04Adapter {
             _ => Err(AdapterError::UnsupportedRoute),
         }
     }
+}
+
+fn archive_regions_sql(path: &Path) -> Result<String, AdapterError> {
+    let stations = read_canonical_stations(path).map_err(|_| AdapterError::InvalidCatalogValue)?;
+    if stations.is_empty() {
+        return Err(AdapterError::InvalidCatalogValue);
+    }
+    Ok(stations
+        .iter()
+        .map(station_region_wkb_sql)
+        .collect::<Vec<_>>()
+        .join(", "))
+}
+
+fn station_region_wkb_sql(station: &Station) -> String {
+    let normalized_longitude = normalize_longitude(station.longitude);
+    let min_lon = normalized_longitude - STATION_BUFFER_DEGREES;
+    let max_lon = normalized_longitude + STATION_BUFFER_DEGREES;
+    let min_lat = station.latitude - STATION_BUFFER_DEGREES;
+    let max_lat = station.latitude + STATION_BUFFER_DEGREES;
+    let mut wkb = Vec::with_capacity(93);
+    wkb.extend_from_slice(&[1, 3, 0, 0, 0, 1, 0, 0, 0, 5, 0, 0, 0]);
+    for (lon, lat) in [
+        (min_lon, min_lat),
+        (max_lon, min_lat),
+        (max_lon, max_lat),
+        (min_lon, max_lat),
+        (min_lon, min_lat),
+    ] {
+        wkb.extend_from_slice(&lon.to_le_bytes());
+        wkb.extend_from_slice(&lat.to_le_bytes());
+    }
+    format!(
+        "{{'id':{},'wkb':from_hex('{}')}}",
+        quote_sql_literal(&station.station_id),
+        hex::encode(wkb)
+    )
 }

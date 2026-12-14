@@ -1,5 +1,6 @@
 use std::{
     io::{self, Read, Write},
+    path::Path,
     process::{Child, Command, Stdio},
     sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
     thread,
@@ -50,12 +51,20 @@ pub struct ArchiveWorkerClient {
 }
 
 impl ArchiveWorkerClient {
-    pub fn spawn(worker_path: &str, bootstrap_config: Value) -> Result<Self, ClientError> {
-        let mut child = Command::new(worker_path)
+    pub fn spawn(
+        worker_path: &str,
+        bootstrap_config: Value,
+        catalog_path: Option<&Path>,
+    ) -> Result<Self, ClientError> {
+        let mut command = Command::new(worker_path);
+        command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()?;
+            .stderr(Stdio::inherit());
+        if let Some(path) = catalog_path {
+            command.env("OMOBENCH_CATALOG_PATH", path);
+        }
+        let mut child = command.spawn()?;
         let child_stdin = child
             .stdin
             .take()
@@ -90,12 +99,15 @@ impl ArchiveWorkerClient {
                 {
                     return Ok(client);
                 }
-                Ok(ReaderEvent::Frame(event)) if event.kind == "failed" => {
+                Ok(ReaderEvent::Frame(event))
+                    if matches!(event.kind.as_str(), "failed" | "bootstrap_failed") =>
+                {
                     return Err(ClientError::Bootstrap(
                         event
                             .body
-                            .get("message")
+                            .pointer("/error/message")
                             .and_then(Value::as_str)
+                            .or_else(|| event.body.get("message").and_then(Value::as_str))
                             .unwrap_or("worker bootstrap failed")
                             .to_owned(),
                     ));

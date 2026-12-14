@@ -25,6 +25,7 @@ use crate::{
 pub struct AggregateResult {
     pub snapshot: MaterializedSnapshotSummary,
     pub cache_hit: bool,
+    pub diagnostics: Vec<String>,
 }
 
 pub fn aggregate_polygons(
@@ -78,9 +79,11 @@ pub fn aggregate_polygons(
     let hash = canonical_request_hash(&key)?;
     if !force_refresh {
         if let Some(sidecar) = find_verified_snapshot(data_dir, &hash)? {
+            let diagnostics = sidecar.diagnostics.clone();
             return Ok(AggregateResult {
-                snapshot: summary(sidecar),
+                snapshot: sidecar.into(),
                 cache_hit: true,
+                diagnostics,
             });
         }
     }
@@ -91,14 +94,11 @@ pub fn aggregate_polygons(
         .map_err(|e| SpatialError::Invalid(e.to_string()))?;
     let boundary_sql = quote_sql_literal(&staged.path.to_string_lossy());
     let source_sql = quote_sql_literal(&source_path.to_string_lossy());
-    let raw = if boundary_path
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("parquet"))
-    {
-        format!("read_parquet({boundary_sql})")
-    } else {
-        format!("ST_Read({boundary_sql})")
+    let raw = match staged.format {
+        crate::snapshot::inputs::BoundaryFormat::GeoParquet => {
+            format!("read_parquet({boundary_sql})")
+        }
+        crate::snapshot::inputs::BoundaryFormat::GeoJson => format!("ST_Read({boundary_sql})"),
     };
     let desc = format!("DESCRIBE SELECT * FROM {raw}");
     let mut stmt = connection
@@ -307,6 +307,10 @@ pub fn aggregate_polygons(
         parquet_sha256: source.data.sha256.clone(),
         canonical_request_hash: source.canonical_request_hash.clone(),
     };
+    let diagnostics: Vec<String> = repaired
+        .iter()
+        .map(|id| format!("repaired invalid polygon geometry for feature_id={id}"))
+        .collect();
     let sidecar = SnapshotSidecarV1 {
         schema: omo_protocol::export::SNAPSHOT_SIDECAR_SCHEMA.into(),
         snapshot_id: String::new(),
@@ -339,10 +343,7 @@ pub fn aggregate_polygons(
             ..Default::default()
         },
         parameters: std::collections::BTreeMap::new(),
-        diagnostics: repaired
-            .iter()
-            .map(|id| format!("repaired invalid polygon geometry for feature_id={id}"))
-            .collect(),
+        diagnostics: diagnostics.clone(),
         engine: None,
         attribution: source.attribution.clone(),
     };
@@ -350,6 +351,7 @@ pub fn aggregate_polygons(
     Ok(AggregateResult {
         snapshot,
         cache_hit: false,
+        diagnostics,
     })
 }
 
@@ -457,17 +459,4 @@ fn describe_query(
     .map_err(|e| SpatialError::Query(e.to_string()))?
     .collect::<Result<Vec<_>, _>>()
     .map_err(|e| SpatialError::Query(e.to_string()))
-}
-
-fn summary(s: SnapshotSidecarV1) -> MaterializedSnapshotSummary {
-    MaterializedSnapshotSummary {
-        snapshot_id: s.snapshot_id,
-        revision: s.revision,
-        snapshot_kind: s.snapshot_kind,
-        canonical_request_hash: s.canonical_request_hash,
-        created_at: s.created_at,
-        rows: s.data.rows,
-        bytes: s.data.bytes,
-        parquet_sha256: s.data.sha256,
-    }
 }

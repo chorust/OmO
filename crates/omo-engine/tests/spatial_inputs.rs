@@ -1,5 +1,5 @@
 use omo_engine::{
-    snapshot::inputs::{stage_auxiliary, stage_boundary},
+    snapshot::inputs::{BoundaryFormat, stage_auxiliary, stage_boundary},
     test_support::new_unbootstrapped_conn,
 };
 use omo_protocol::spatial::AuxTableFormat;
@@ -34,6 +34,7 @@ fn staged_boundary_rejects_content_addressed_target_tampering() {
     let path = temp.path().join("area.geojson");
     fs::write(&path, b"{}\n").unwrap();
     let staged = stage_boundary(&data, &path).unwrap();
+    assert_eq!(staged.format, BoundaryFormat::GeoJson);
     fs::write(&staged.path, b"tampered").unwrap();
     assert!(stage_boundary(&data, &path).is_err());
 }

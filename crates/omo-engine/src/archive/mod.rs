@@ -22,7 +22,7 @@ use omo_protocol::{
     },
     snapshot::{
         CanonicalSnapshotKey, MaterializedSnapshotSummary, SnapshotColumn, SnapshotData,
-        SnapshotKind, SnapshotLineage, SnapshotSidecarV1,
+        SnapshotLineage, SnapshotSidecarV1,
     },
     utc::now_utc_rfc3339,
 };
@@ -36,7 +36,10 @@ use crate::{
     snapshot::{SnapshotError, SnapshotStoreLock, canonical_request_hash, find_verified_snapshot},
 };
 use adapter::{ArchiveSqlAdapter, DuckomoV04Adapter};
-use planner::{ArchivePlanError, plan_archive_query};
+pub use planner::{
+    ArchivePlanError, ArchiveQuerySpec, build_archive_snapshot_key, plan_archive_query,
+    snapshot_kind_for,
+};
 
 struct ArchiveDeadline {
     expired: Arc<AtomicBool>,
@@ -112,45 +115,28 @@ pub fn materialize_archive(
     conn: &mut BootstrappedConn,
     data_dir: &Path,
     catalog: &Catalog,
-    catalog_entry_id: &str,
-    catalog_version: &str,
-    variable: &ArchiveVariableSpec,
-    scope: &ArchiveSpatialScope,
-    start_utc: &str,
-    end_utc: &str,
-    rollup: &TemporalRollup,
+    spec: &ArchiveQuerySpec<'_>,
     budget: Option<&ReadBudget>,
     force_refresh: bool,
     fault_step: Option<crate::export::ExportStep>,
     cancel: &SeriesCancel,
     mut progress: impl FnMut(&'static str, serde_json::Value),
 ) -> Result<ArchiveMaterialized, ArchiveError> {
+    let ArchiveQuerySpec {
+        catalog_entry_id,
+        variable,
+        scope,
+        rollup,
+        ..
+    } = *spec;
     let entry = catalog
         .entries
         .iter()
         .find(|e| e.id == catalog_entry_id)
         .ok_or_else(|| ArchivePlanError::CatalogEntryMissing(catalog_entry_id.into()))?;
     let budget = budget.cloned().unwrap_or_default();
-    let plan = plan_archive_query(
-        catalog,
-        catalog_entry_id,
-        catalog_version,
-        variable,
-        scope,
-        start_utc,
-        end_utc,
-        rollup,
-        Some(&budget),
-    )?;
-    let key = archive_key(
-        catalog_entry_id,
-        catalog_version,
-        variable,
-        scope,
-        start_utc,
-        end_utc,
-        rollup,
-    )?;
+    let plan = plan_archive_query(catalog, spec, Some(&budget))?;
+    let key = archive_key(spec)?;
     let hash = canonical_request_hash(&key)?;
     progress(
         "planning",
@@ -161,18 +147,8 @@ pub fn materialize_archive(
     {
         if !force_refresh {
             if let Some(sidecar) = find_verified_snapshot(data_dir, &hash)? {
-                let snapshot = MaterializedSnapshotSummary {
-                    snapshot_id: sidecar.snapshot_id,
-                    revision: sidecar.revision,
-                    snapshot_kind: sidecar.snapshot_kind,
-                    canonical_request_hash: sidecar.canonical_request_hash,
-                    created_at: sidecar.created_at,
-                    rows: sidecar.data.rows,
-                    bytes: sidecar.data.bytes,
-                    parquet_sha256: sidecar.data.sha256,
-                };
                 return Ok(ArchiveMaterialized {
-                    snapshot,
+                    snapshot: sidecar.into(),
                     cache_hit: true,
                     scan_metrics: json!({"file_read_calls":0,"remote_bytes":0,"cache_hit":true}),
                 });
@@ -191,7 +167,7 @@ pub fn materialize_archive(
         )));
     }
     conn.require_remote()
-        .map_err(|e| ArchiveError::Query(format!("remote data unavailable: {e}")))?;
+        .map_err(|e| ArchiveError::Capability(format!("remote data unavailable: {e}")))?;
     if matches!(scope, ArchiveSpatialScope::Stations { .. }) {
         conn.ensure_spatial()
             .map_err(|error| ArchiveError::Capability(error.to_string()))?;
@@ -349,7 +325,7 @@ pub fn materialize_archive(
             "lat, lon, valid_time"
         };
         let station_projection = if is_station {
-            ", any_value(grid_lat) AS grid_lat,any_value(grid_lon) AS grid_lon,any_value(distance_m) AS distance_m"
+            ", any_value(grid_lat) AS grid_lat,any_value(grid_lon) AS grid_lon,any_value(distance_m) AS distance_m,any_value(object_version) AS object_version"
         } else {
             ""
         };
@@ -445,12 +421,7 @@ pub fn materialize_archive(
     let scan_metrics = json!({"objects_completed":files.len(),"file_read_calls":file_calls,"remote_bytes":bytes,"byte_scope":"duckomo_file_interface","transport_bytes":null,"elapsed_ms":started.elapsed().as_millis()});
     let sidecar = make_sidecar(
         entry,
-        catalog_version,
-        variable,
-        scope,
-        start_utc,
-        end_utc,
-        rollup,
+        spec,
         hash.clone(),
         rows,
         fs::metadata(&final_path)
@@ -481,53 +452,15 @@ pub fn materialize_archive(
     })
 }
 
-pub fn archive_key(
-    entry_id: &str,
-    catalog_version: &str,
-    variable: &ArchiveVariableSpec,
-    scope: &ArchiveSpatialScope,
-    start: &str,
-    end: &str,
-    rollup: &TemporalRollup,
-) -> Result<CanonicalSnapshotKey, ArchiveError> {
-    let mut values = std::collections::BTreeMap::new();
-    values.insert("catalog_entry_id".into(), json!(entry_id));
-    values.insert("catalog_version".into(), json!(catalog_version));
-    values.insert(
-        "variable".into(),
-        serde_json::to_value(variable).map_err(|e| ArchiveError::Query(e.to_string()))?,
-    );
-    values.insert(
-        "scope".into(),
-        serde_json::to_value(scope).map_err(|e| ArchiveError::Query(e.to_string()))?,
-    );
-    values.insert("start_utc".into(), json!(start));
-    values.insert("end_utc".into(), json!(end));
-    values.insert(
-        "rollup".into(),
-        serde_json::to_value(rollup).map_err(|e| ArchiveError::Query(e.to_string()))?,
-    );
-    let kind = match (
-        matches!(scope, ArchiveSpatialScope::Stations { .. }),
-        matches!(rollup, TemporalRollup::Hourly),
-    ) {
-        (true, true) => SnapshotKind::ArchiveStationSeries,
-        (true, false) => SnapshotKind::ArchiveStationRollup,
-        (false, true) => SnapshotKind::ArchiveGridHourly,
-        (false, false) => SnapshotKind::ArchiveGridRollup,
-    };
-    Ok(CanonicalSnapshotKey {
-        key_version: 1,
-        kind,
-        values,
-    })
+pub fn archive_key(spec: &ArchiveQuerySpec<'_>) -> Result<CanonicalSnapshotKey, ArchiveError> {
+    Ok(build_archive_snapshot_key(spec)?)
 }
 
 fn build_final_sql(relation: &str, station: bool, rollup: &TemporalRollup, op: RollupOp) -> String {
     if matches!(rollup, TemporalRollup::Hourly) {
         if station {
             return format!(
-                "SELECT station_id, variable, valid_time, value, grid_lat, grid_lon, distance_m, source_object FROM {relation}"
+                "SELECT station_id, variable, valid_time, value, grid_lat, grid_lon, distance_m, source_object, object_version FROM {relation}"
             );
         }
         return format!(
@@ -681,26 +614,25 @@ fn scan_query_id(measurement: &crate::series::ScanMeasurement) -> Option<String>
 
 fn make_sidecar(
     entry: &omo_protocol::series::CatalogEntry,
-    version: &str,
-    variable: &ArchiveVariableSpec,
-    scope: &ArchiveSpatialScope,
-    start: &str,
-    end: &str,
-    rollup: &TemporalRollup,
+    spec: &ArchiveQuerySpec<'_>,
     hash: String,
     rows: u64,
     bytes: u64,
     metrics: serde_json::Value,
     objects: Vec<String>,
 ) -> SnapshotSidecarV1 {
+    let ArchiveQuerySpec {
+        catalog_version: version,
+        variable,
+        scope,
+        start_utc: start,
+        end_utc: end,
+        rollup,
+        ..
+    } = *spec;
     let station = matches!(scope, ArchiveSpatialScope::Stations { .. });
     let hourly = matches!(rollup, TemporalRollup::Hourly);
-    let kind = match (station, hourly) {
-        (true, true) => SnapshotKind::ArchiveStationSeries,
-        (true, false) => SnapshotKind::ArchiveStationRollup,
-        (false, true) => SnapshotKind::ArchiveGridHourly,
-        (false, false) => SnapshotKind::ArchiveGridRollup,
-    };
+    let kind = snapshot_kind_for(scope, rollup);
     let columns = if station && hourly {
         vec![
             ("station_id", "VARCHAR"),
@@ -711,6 +643,7 @@ fn make_sidecar(
             ("grid_lon", "DOUBLE"),
             ("distance_m", "DOUBLE"),
             ("source_object", "VARCHAR"),
+            ("object_version", "VARCHAR"),
         ]
     } else if station {
         vec![
@@ -880,5 +813,51 @@ mod tests {
             ..missing
         };
         assert_eq!(remote_physical_bytes(&present), Some(123));
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn offline_uncached_materialize_returns_capability_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog =
+            crate::catalog::Catalog::parse(include_str!("../../../../catalog/products.json"))
+                .unwrap();
+        let mut conn = crate::test_support::new_unbootstrapped_conn().unwrap();
+        let variable = omo_protocol::archive::ArchiveVariableSpec::Single {
+            entry_id: "copernicus_era5.temperature_2m".into(),
+        };
+        let scope = omo_protocol::archive::ArchiveSpatialScope::RegionalBbox {
+            lat_min: 30.0,
+            lat_max: 30.5,
+            lon_min: 120.0,
+            lon_max: 120.5,
+        };
+        let rollup = omo_protocol::archive::TemporalRollup::Hourly;
+        let spec = super::ArchiveQuerySpec {
+            catalog_entry_id: "copernicus_era5.temperature_2m",
+            catalog_version: &catalog.version,
+            variable: &variable,
+            scope: &scope,
+            start_utc: "2022-01-01T00:00:00Z",
+            end_utc: "2022-01-01T01:00:00Z",
+            rollup: &rollup,
+        };
+        let cancel = crate::series::SeriesCancel::default();
+        let error = super::materialize_archive(
+            &mut conn,
+            dir.path(),
+            &catalog,
+            &spec,
+            None,
+            false,
+            None,
+            &cancel,
+            |_, _| {},
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error, super::ArchiveError::Capability(ref detail) if detail.contains("remote data unavailable")),
+            "expected ArchiveError::Capability, got {error:?}"
+        );
     }
 }

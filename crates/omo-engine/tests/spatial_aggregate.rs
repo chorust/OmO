@@ -267,6 +267,23 @@ fn polygons_cover_boundary_and_fallback_emit_exact_local_aggregates() {
         omo_engine::snapshot::inspect_snapshot(temp.path(), &repaired.snapshot.snapshot_id)
             .unwrap();
     assert!(
+        repaired
+            .diagnostics
+            .iter()
+            .any(|msg| msg.contains("bowtie"))
+    );
+    let repaired_cached = aggregate_polygons(
+        &mut conn,
+        temp.path(),
+        &source,
+        &repair_request,
+        SmallPolygonPolicy::NearestCentroid,
+        false,
+    )
+    .unwrap();
+    assert!(repaired_cached.cache_hit);
+    assert_eq!(repaired_cached.diagnostics, repaired.diagnostics);
+    assert!(
         repaired_side.lineage.boundary.unwrap()["repaired_features"]
             .as_array()
             .unwrap()

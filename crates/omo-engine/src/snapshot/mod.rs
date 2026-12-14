@@ -206,6 +206,49 @@ pub fn find_verified_snapshot(
     Ok(None)
 }
 
+/// Find the latest committed snapshot ID matching `request_hash` without hashing its Parquet
+/// payload. Integrity is verified on actual lookup/materialization.
+pub fn find_cache_candidate(
+    data_dir: &Path,
+    request_hash: &str,
+) -> Result<Option<String>, SnapshotError> {
+    let dir = data_dir.join("snapshots");
+    if !dir.exists() {
+        return Ok(None);
+    }
+    let mut best: Option<(u64, String)> = None;
+    for entry in fs::read_dir(&dir)? {
+        let path = entry?.path();
+        if !path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.ends_with(".parquet.omo.json"))
+        {
+            continue;
+        }
+        let Ok(bytes) = fs::read(&path) else {
+            continue;
+        };
+        let Ok(sidecar) = serde_json::from_slice::<SnapshotSidecarV1>(&bytes) else {
+            continue;
+        };
+        if sidecar.schema == SNAPSHOT_SIDECAR_SCHEMA
+            && sidecar.canonical_request_hash == request_hash
+            && validate_snapshot_id(&sidecar.snapshot_id).is_ok()
+            && sidecar.data.file == format!("{}.parquet", sidecar.snapshot_id)
+            && dir.join(&sidecar.data.file).is_file()
+        {
+            let replace = best
+                .as_ref()
+                .is_none_or(|(rev, id)| (sidecar.revision, &sidecar.snapshot_id) > (*rev, id));
+            if replace {
+                best = Some((sidecar.revision, sidecar.snapshot_id));
+            }
+        }
+    }
+    Ok(best.map(|(_, id)| id))
+}
+
 /// Publish a staged Parquet file as a new immutable revision, preserving earlier revisions.
 pub fn publish_snapshot(
     conn: &BootstrappedConn,
@@ -296,6 +339,15 @@ pub(crate) fn publish_snapshot_locked_with(
     sidecar.data.format = "PARQUET".to_owned();
     sidecar.data.sha256 = sha256.clone();
     sidecar.data.bytes = bytes;
+    if sidecar.engine.is_none() {
+        let report = conn.report();
+        sidecar.engine = Some(serde_json::json!({
+            "duckdb_version": report.duckdb_version,
+            "duckomo_version": report.duckomo_version,
+            "channel": report.channel.as_str(),
+            "artifact_sha256": report.artifact_sha256,
+        }));
+    }
     fs::write(
         staging.path().join("sidecar"),
         serde_json::to_vec_pretty(&sidecar)
@@ -398,7 +450,7 @@ pub fn list_snapshots(data_dir: &Path) -> Result<Vec<MaterializedSnapshotSummary
     if !dir.exists() {
         return Ok(Vec::new());
     }
-    let mut summaries = Vec::new();
+    let mut summaries: Vec<MaterializedSnapshotSummary> = Vec::new();
     for item in fs::read_dir(&dir)? {
         let path = item?.path();
         if !path
@@ -419,17 +471,7 @@ pub fn list_snapshots(data_dir: &Path) -> Result<Vec<MaterializedSnapshotSummary
         {
             continue;
         }
-        let data = sidecar.data;
-        summaries.push(MaterializedSnapshotSummary {
-            snapshot_id: sidecar.snapshot_id,
-            revision: sidecar.revision,
-            snapshot_kind: sidecar.snapshot_kind,
-            canonical_request_hash: sidecar.canonical_request_hash,
-            created_at: sidecar.created_at,
-            rows: data.rows,
-            bytes: data.bytes,
-            parquet_sha256: data.sha256,
-        });
+        summaries.push(sidecar.into());
     }
     summaries.sort_by(|a, b| {
         b.created_at

@@ -42,9 +42,11 @@ fn parse_fault_commit_step(
     #[cfg(feature = "test-fault-injection")]
     {
         return match value {
-            "old_sidecar_moved" => Ok(Some(omo_engine::export::ExportStep::OldSidecarMoved)),
-            "data_moved" => Ok(Some(omo_engine::export::ExportStep::DataMoved)),
-            "sidecar_moved" => Ok(Some(omo_engine::export::ExportStep::SidecarMoved)),
+            "step1" | "old_sidecar_moved" => {
+                Ok(Some(omo_engine::export::ExportStep::OldSidecarMoved))
+            }
+            "step2" | "data_moved" => Ok(Some(omo_engine::export::ExportStep::DataMoved)),
+            "step3" | "sidecar_moved" => Ok(Some(omo_engine::export::ExportStep::SidecarMoved)),
             _ => Err(BackendError::new("unknown test commit fault step")),
         };
     }
@@ -55,6 +57,16 @@ fn parse_fault_commit_step(
             "commit fault injection is disabled outside the gated test harness",
         ))
     }
+}
+
+fn load_archive_catalog() -> Result<omo_engine::catalog::Catalog, String> {
+    if let Ok(path) = std::env::var("OMOBENCH_CATALOG_PATH") {
+        let raw = std::fs::read_to_string(&path)
+            .map_err(|e| format!("cannot read catalog `{path}`: {e}"))?;
+        return omo_engine::catalog::Catalog::parse(&raw).map_err(|e| e.to_string());
+    }
+    omo_engine::catalog::Catalog::parse(include_str!("../../../catalog/products.json"))
+        .map_err(|e| e.to_string())
 }
 
 fn spatial_backend_error(error: omo_engine::spatial::SpatialError) -> BackendError {
@@ -95,6 +107,17 @@ fn snapshot_backend_error(error: omo_engine::snapshot::SnapshotError) -> Backend
             format!("snapshot `{snapshot_id}` is corrupt: {detail}"),
         ),
         other => BackendError::new(other.to_string()),
+    }
+}
+
+fn snapshot_query_backend_error(
+    error: omo_engine::snapshot::query::SnapshotQueryError,
+) -> BackendError {
+    match error {
+        omo_engine::snapshot::query::SnapshotQueryError::Store(store_error) => {
+            snapshot_backend_error(store_error)
+        }
+        other => BackendError::typed(FailKind::Query(other.to_string()), other.to_string()),
     }
 }
 
@@ -295,10 +318,7 @@ impl WorkerBackend for EngineBackend {
     fn bootstrap(&mut self, config: &Value, diagnostics: &mut dyn Write) -> Result<Value, String> {
         let config: BootstrapConfig =
             serde_json::from_value(config.clone()).map_err(|e| e.to_string())?;
-        self.archive_catalog = Some(
-            omo_engine::catalog::Catalog::parse(include_str!("../../../catalog/products.json"))
-                .map_err(|e| e.to_string())?,
-        );
+        self.archive_catalog = Some(load_archive_catalog()?);
         self.result_root = config.data_dir.join("results");
         self.bootstrap_config = Some(config.clone());
         let mut conn = open_bootstrapped(config.clone()).map_err(|e| e.to_string())?;
@@ -422,9 +442,10 @@ impl WorkerBackend for EngineBackend {
         }
         let request: ArchivePlanRequest =
             serde_json::from_value(request_body).map_err(|e| e.to_string())?;
-        let catalog =
-            omo_engine::catalog::Catalog::parse(include_str!("../../../catalog/products.json"))
-                .map_err(|e| e.to_string())?;
+        let catalog = match &self.archive_catalog {
+            Some(catalog) => catalog.clone(),
+            None => load_archive_catalog().map_err(BackendError::new)?,
+        };
         if request.catalog_version != catalog.version {
             return Err(BackendError::typed(
                 FailKind::Query("catalog version mismatch".into()),
@@ -444,15 +465,18 @@ impl WorkerBackend for EngineBackend {
                 "remote data unavailable: metadata probe requires httpfs",
             ));
         }
+        let query_spec = omo_engine::archive::ArchiveQuerySpec {
+            catalog_entry_id: &request.catalog_entry_id,
+            catalog_version: &request.catalog_version,
+            variable: &request.variable,
+            scope: &request.spatial_scope,
+            start_utc: &request.start_utc,
+            end_utc: &request.end_utc,
+            rollup: &request.rollup,
+        };
         let mut plan = omo_engine::archive::planner::plan_archive_query(
             &catalog,
-            &request.catalog_entry_id,
-            &request.catalog_version,
-            &request.variable,
-            &request.spatial_scope,
-            &request.start_utc,
-            &request.end_utc,
-            &request.rollup,
+            &query_spec,
             request.budget.as_ref(),
         )
         .map_err(|error| match error {
@@ -461,6 +485,14 @@ impl WorkerBackend for EngineBackend {
             }
             error => BackendError::new(error.to_string()),
         })?;
+        if let Some(config) = &self.bootstrap_config {
+            plan.cache_candidate = omo_engine::snapshot::find_cache_candidate(
+                &config.data_dir,
+                &plan.canonical_request_hash,
+            )
+            .ok()
+            .flatten();
+        }
         if request.probe_remote_meta {
             let entry = catalog
                 .entries
@@ -528,10 +560,11 @@ impl WorkerBackend for EngineBackend {
             .as_ref()
             .ok_or("engine is not bootstrapped")?;
         let progress_reporter = self.stage_reporter.clone();
+        let catalog = match &self.archive_catalog {
+            Some(catalog) => catalog.clone(),
+            None => load_archive_catalog().map_err(BackendError::new)?,
+        };
         let conn = self.conn.as_mut().ok_or("engine is not bootstrapped")?;
-        let catalog =
-            omo_engine::catalog::Catalog::parse(include_str!("../../../catalog/products.json"))
-                .map_err(|e| e.to_string())?;
         if request.catalog_version != catalog.version {
             return Err(BackendError::typed(
                 FailKind::Query("catalog version mismatch".into()),
@@ -551,17 +584,20 @@ impl WorkerBackend for EngineBackend {
                     "unknown archive catalog entry",
                 )
             })?;
+        let query_spec = omo_engine::archive::ArchiveQuerySpec {
+            catalog_entry_id: &catalog_entry.id,
+            catalog_version: &request.catalog_version,
+            variable: &request.variable,
+            scope: &request.spatial_scope,
+            start_utc: &request.start_utc,
+            end_utc: &request.end_utc,
+            rollup: &request.rollup,
+        };
         let run = omo_engine::archive::materialize_archive(
             conn,
             &config.data_dir,
             &catalog,
-            &catalog_entry.id,
-            &request.catalog_version,
-            &request.variable,
-            &request.spatial_scope,
-            &request.start_utc,
-            &request.end_utc,
-            &request.rollup,
+            &query_spec,
             request.budget.as_ref(),
             request.force_refresh,
             fault_step,
@@ -736,9 +772,7 @@ impl WorkerBackend for EngineBackend {
                     request.limits,
                     &format!("snapshot-{request_id}"),
                 )
-                .map_err(|e| {
-                    BackendError::typed(FailKind::SnapshotCorrupt(e.to_string()), e.to_string())
-                })?;
+                .map_err(snapshot_query_backend_error)?;
                 Ok(
                     serde_json::json!({"request_id":request_id,"result_ref":result,"scan_metrics":{"remote_requests":0,"remote_bytes":0}}),
                 )
@@ -784,13 +818,18 @@ impl WorkerBackend for EngineBackend {
                     request.force_refresh,
                 )
                 .map_err(spatial_backend_error)?;
-                Ok(
-                    serde_json::json!({"request_id":request_id,"snapshot":result.snapshot,"cache_hit":result.cache_hit,"scan_metrics":{"remote_requests":0,"remote_bytes":0}}),
-                )
+                Ok(serde_json::json!({
+                    "request_id": request_id,
+                    "snapshot": result.snapshot,
+                    "cache_hit": result.cache_hit,
+                    "diagnostics": result.diagnostics,
+                    "scan_metrics": {"remote_requests": 0, "remote_bytes": 0}
+                }))
             }
             "event_composite" => {
+                let spec_value = body.get("spec").cloned().unwrap_or_else(|| body.clone());
                 let request: omo_protocol::spatial::EventCompositeSpec =
-                    serde_json::from_value(body.clone()).map_err(|e| e.to_string())?;
+                    serde_json::from_value(spec_value).map_err(|e| e.to_string())?;
                 let conn = self.conn.as_ref().ok_or("engine is not bootstrapped")?;
                 let result = omo_engine::spatial::composite::event_composite(
                     conn,
@@ -799,9 +838,13 @@ impl WorkerBackend for EngineBackend {
                     request.force_refresh,
                 )
                 .map_err(spatial_backend_error)?;
-                Ok(
-                    serde_json::json!({"request_id":request_id,"snapshot":result.snapshot,"cache_hit":result.cache_hit,"scan_metrics":{"remote_requests":0,"remote_bytes":0}}),
-                )
+                Ok(serde_json::json!({
+                    "request_id": request_id,
+                    "snapshot": result.snapshot,
+                    "cache_hit": result.cache_hit,
+                    "diagnostics": result.diagnostics,
+                    "scan_metrics": {"remote_requests": 0, "remote_bytes": 0}
+                }))
             }
             _ => Err(BackendError::new(format!(
                 "unknown spatial operation `{kind}`"
@@ -1594,23 +1637,51 @@ fn main() {
 mod tests {
     use serde_json::json;
 
-    use super::{parse_fault_commit_step, parse_window_utc};
+    use super::{parse_fault_commit_step, parse_window_utc, snapshot_query_backend_error};
+    use omo_engine::snapshot::{SnapshotError, query::SnapshotQueryError};
+    use omo_protocol::state::FailKind;
 
     #[test]
     fn commit_fault_injection_is_only_accepted_by_gated_worker_builds() {
-        let result = parse_fault_commit_step(Some("data_moved"));
-        #[cfg(feature = "test-fault-injection")]
-        assert_eq!(
-            result.unwrap(),
-            Some(omo_engine::export::ExportStep::DataMoved)
-        );
-        #[cfg(not(feature = "test-fault-injection"))]
-        assert!(
-            result
-                .unwrap_err()
-                .to_string()
-                .contains("disabled outside the gated test harness")
-        );
+        for (input, _expected) in [
+            ("step1", omo_engine::export::ExportStep::OldSidecarMoved),
+            ("step2", omo_engine::export::ExportStep::DataMoved),
+            ("step3", omo_engine::export::ExportStep::SidecarMoved),
+            ("data_moved", omo_engine::export::ExportStep::DataMoved),
+        ] {
+            let result = parse_fault_commit_step(Some(input));
+            #[cfg(feature = "test-fault-injection")]
+            assert_eq!(result.unwrap(), Some(_expected));
+            #[cfg(not(feature = "test-fault-injection"))]
+            assert!(
+                result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("disabled outside the gated test harness")
+            );
+        }
+    }
+
+    #[test]
+    fn snapshot_query_error_mapping_preserves_not_found_corrupt_and_query_kinds() {
+        let not_found = snapshot_query_backend_error(SnapshotQueryError::Store(
+            SnapshotError::NotFound("snap-missing".into()),
+        ));
+        assert!(matches!(
+            not_found.kind,
+            Some(FailKind::SnapshotNotFound(_))
+        ));
+
+        let corrupt =
+            snapshot_query_backend_error(SnapshotQueryError::Store(SnapshotError::Corrupt {
+                snapshot_id: "snap-bad".into(),
+                detail: "digest mismatch".into(),
+            }));
+        assert!(matches!(corrupt.kind, Some(FailKind::SnapshotCorrupt(_))));
+
+        let unknown_col =
+            snapshot_query_backend_error(SnapshotQueryError::UnknownColumn("nonexistent".into()));
+        assert!(matches!(unknown_col.kind, Some(FailKind::Query(_))));
     }
 
     #[test]

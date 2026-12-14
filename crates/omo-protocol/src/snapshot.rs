@@ -102,6 +102,21 @@ pub struct MaterializedSnapshotSummary {
     pub parquet_sha256: String,
 }
 
+impl From<SnapshotSidecarV1> for MaterializedSnapshotSummary {
+    fn from(sidecar: SnapshotSidecarV1) -> Self {
+        Self {
+            snapshot_id: sidecar.snapshot_id,
+            revision: sidecar.revision,
+            snapshot_kind: sidecar.snapshot_kind,
+            canonical_request_hash: sidecar.canonical_request_hash,
+            created_at: sidecar.created_at,
+            rows: sidecar.data.rows,
+            bytes: sidecar.data.bytes,
+            parquet_sha256: sidecar.data.sha256,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SnapshotListRequest {
     #[serde(default)]

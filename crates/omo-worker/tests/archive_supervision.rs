@@ -140,6 +140,7 @@ while read_frame() is not None:
     let mut client = ArchiveWorkerClient::spawn(
         worker.to_str().unwrap(),
         json!({"sentinel":sentinel,"pid_file":pid_file}),
+        None,
     )
     .unwrap();
     let started = Instant::now();
@@ -159,5 +160,201 @@ while read_frame() is not None:
     assert!(
         !alive.success(),
         "unresponsive worker process {pid} was not killed"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn archive_cli_exits_78_on_bootstrap_failure_and_forwards_contract_commands() {
+    use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+    use tempfile::tempdir;
+
+    let temp = tempdir().unwrap();
+    let bootstrap_path = temp.path().join("bootstrap.json");
+    fs::write(&bootstrap_path, "{}").unwrap();
+    let cli_bin = env!("CARGO_BIN_EXE_omo-archive");
+
+    let fail_worker = temp.path().join("fail-bootstrap-worker.py");
+    fs::write(
+        &fail_worker,
+        r##"#!/usr/bin/env python3
+import json, struct, sys
+header = sys.stdin.buffer.read(4)
+size = struct.unpack('<I', header)[0]
+_hello = json.loads(sys.stdin.buffer.read(size))
+raw = json.dumps({
+    'v': 1, 'worker_generation': 1, 'job_id': 0, 'request_id': 0,
+    'kind': 'bootstrap_failed',
+    'body': {'error': {'kind': 'bootstrap', 'message': 'simulated bootstrap failure'}, 'report': None}
+}).encode()
+sys.stdout.buffer.write(struct.pack('<I', len(raw)) + raw)
+sys.stdout.buffer.flush()
+"##,
+    )
+    .unwrap();
+    let mut perms = fs::metadata(&fail_worker).unwrap().permissions();
+    perms.set_mode(0o700);
+    fs::set_permissions(&fail_worker, perms).unwrap();
+
+    let status = Command::new(cli_bin)
+        .args([
+            "--bootstrap",
+            bootstrap_path.to_str().unwrap(),
+            "--worker-bin",
+            fail_worker.to_str().unwrap(),
+            "snapshot",
+            "list",
+        ])
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(78));
+
+    let echo_worker = temp.path().join("echo-worker.py");
+    fs::write(
+        &echo_worker,
+        r##"#!/usr/bin/env python3
+import json, os, struct, sys
+
+def read_frame():
+    header = sys.stdin.buffer.read(4)
+    if not header:
+        return None
+    size = struct.unpack('<I', header)[0]
+    return json.loads(sys.stdin.buffer.read(size))
+
+def write_frame(event):
+    raw = json.dumps(event).encode()
+    sys.stdout.buffer.write(struct.pack('<I', len(raw)) + raw)
+    sys.stdout.buffer.flush()
+
+_hello = read_frame()
+write_frame({'v': 1, 'worker_generation': 1, 'job_id': 0, 'request_id': 0, 'kind': 'ready', 'body': {}})
+req = read_frame()
+write_frame({
+    'v': 1, 'worker_generation': 1, 'job_id': req['job_id'], 'request_id': req['request_id'],
+    'kind': 'result',
+    'body': {'echo_kind': req['kind'], 'echo_body': req['body'], 'catalog_env': os.environ.get('OMOBENCH_CATALOG_PATH')}
+})
+"##,
+    )
+    .unwrap();
+    let mut echo_perms = fs::metadata(&echo_worker).unwrap().permissions();
+    echo_perms.set_mode(0o700);
+    fs::set_permissions(&echo_worker, echo_perms).unwrap();
+
+    let catalog_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../catalog/products.json")
+        .canonicalize()
+        .unwrap();
+
+    let mat_out = Command::new(cli_bin)
+        .args([
+            "--bootstrap",
+            bootstrap_path.to_str().unwrap(),
+            "--catalog",
+            catalog_path.to_str().unwrap(),
+            "--worker-bin",
+            echo_worker.to_str().unwrap(),
+            "--json",
+            "true",
+            "materialize",
+            "--entry",
+            "copernicus_era5.temperature_2m",
+            "--bbox",
+            "30.0,30.5,120.0,120.5",
+            "--start",
+            "2022-01-01T00:00:00Z",
+            "--end",
+            "2022-01-01T01:00:00Z",
+            "--force-refresh",
+        ])
+        .output()
+        .unwrap();
+    assert!(mat_out.status.success(), "{mat_out:?}");
+    let mat_json: Value = serde_json::from_slice(&mat_out.stdout).unwrap();
+    assert_eq!(mat_json["echo_kind"], "archive_materialize");
+    assert_eq!(mat_json["echo_body"]["force_refresh"], true);
+    assert_eq!(
+        mat_json["catalog_env"].as_str(),
+        Some(catalog_path.to_str().unwrap())
+    );
+
+    let events_csv = temp.path().join("events.csv");
+    fs::write(&events_csv, "year,season\n2020,DJF\n").unwrap();
+    let aux_out = Command::new(cli_bin)
+        .args([
+            "--bootstrap",
+            bootstrap_path.to_str().unwrap(),
+            "--worker-bin",
+            echo_worker.to_str().unwrap(),
+            "aux",
+            "register",
+            "--path",
+            events_csv.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(aux_out.status.success(), "{aux_out:?}");
+    let aux_json: Value = serde_json::from_slice(&aux_out.stdout).unwrap();
+    assert_eq!(aux_json["echo_kind"], "aux_register");
+
+    let comp_out = Command::new(cli_bin)
+        .args([
+            "--bootstrap",
+            bootstrap_path.to_str().unwrap(),
+            "--worker-bin",
+            echo_worker.to_str().unwrap(),
+            "stats",
+            "composite",
+            "--snapshot",
+            "snap-1",
+            "--events",
+            events_csv.to_str().unwrap(),
+            "--year-col",
+            "year",
+            "--slice-col",
+            "season",
+            "--baseline-fixed",
+            "2018:2019",
+            "--force-refresh",
+        ])
+        .output()
+        .unwrap();
+    assert!(comp_out.status.success(), "{comp_out:?}");
+    let comp_json: Value = serde_json::from_slice(&comp_out.stdout).unwrap();
+    assert_eq!(comp_json["echo_kind"], "event_composite");
+    assert_eq!(
+        comp_json["echo_body"]["spec"]["source_snapshot_id"],
+        "snap-1"
+    );
+    assert_eq!(comp_json["echo_body"]["spec"]["force_refresh"], true);
+
+    let boundary = temp.path().join("area.geojson");
+    fs::write(&boundary, "{}").unwrap();
+    let agg_out = Command::new(cli_bin)
+        .args([
+            "--bootstrap",
+            bootstrap_path.to_str().unwrap(),
+            "--worker-bin",
+            echo_worker.to_str().unwrap(),
+            "spatial",
+            "aggregate",
+            "--snapshot",
+            "snap-1",
+            "--boundary",
+            boundary.to_str().unwrap(),
+            "--id-col",
+            "feature_id",
+            "--invalid-geom",
+            "reject",
+        ])
+        .output()
+        .unwrap();
+    assert!(agg_out.status.success(), "{agg_out:?}");
+    let agg_json: Value = serde_json::from_slice(&agg_out.stdout).unwrap();
+    assert_eq!(agg_json["echo_kind"], "spatial_aggregate");
+    assert_eq!(
+        agg_json["echo_body"]["boundary"]["invalid_geometry_policy"],
+        "reject"
     );
 }

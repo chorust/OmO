@@ -229,26 +229,7 @@ where
                     Ok(result_ref) if request.kind == "export" => {
                         send_event(stdout, &request, "export_committed", result_ref)?
                     }
-                    Ok(payload)
-                        if matches!(
-                            request.kind.as_str(),
-                            "catalog_check"
-                                | "resolve_run"
-                                | "series"
-                                | "sql_session"
-                                | "archive_plan"
-                                | "archive_materialize"
-                                | "snapshot_list"
-                                | "snapshot_inspect"
-                                | "snapshot_verify"
-                                | "snapshot_export"
-                                | "snapshot_gc"
-                                | "snapshot_query"
-                                | "spatial_aggregate"
-                                | "aux_register"
-                                | "event_composite"
-                        ) || is_map_request(&request.kind) =>
-                    {
+                    Ok(payload) if is_plain_result_request(&request.kind) => {
                         let mut body = match payload {
                             Value::Object(map) => Value::Object(map),
                             other => json!({ "payload": other }),
@@ -403,13 +384,8 @@ where
                         "map_layer_probe" => engine.map_layer_probe(&body),
                         "archive_plan" => engine.archive_plan(&body),
                         "archive_materialize" => engine.archive_materialize(&body),
-                        "snapshot_list" | "snapshot_inspect" | "snapshot_verify"
-                        | "snapshot_export" | "snapshot_gc" | "snapshot_query" => {
-                            engine.snapshot_operation(&task_kind, &body)
-                        }
-                        "spatial_aggregate" | "aux_register" | "event_composite" => {
-                            engine.spatial_operation(&task_kind, &body)
-                        }
+                        k if is_snapshot_request(k) => engine.snapshot_operation(&task_kind, &body),
+                        k if is_spatial_request(k) => engine.spatial_operation(&task_kind, &body),
                         _ => engine.query(&body),
                     };
                     engine.set_stage_reporter(None);
@@ -494,64 +470,48 @@ where
 fn is_map_request(kind: &str) -> bool {
     matches!(
         kind,
-        "map_load_field"
-            | "map_render_tiles"
-            | "map_inspect"
-            | "map_layer_probe"
-            | "archive_plan"
-            | "archive_materialize"
-            | "snapshot_list"
+        "map_load_field" | "map_render_tiles" | "map_inspect" | "map_layer_probe"
+    )
+}
+
+fn is_snapshot_request(kind: &str) -> bool {
+    matches!(
+        kind,
+        "snapshot_list"
             | "snapshot_inspect"
             | "snapshot_verify"
             | "snapshot_export"
             | "snapshot_gc"
             | "snapshot_query"
-            | "spatial_aggregate"
-            | "aux_register"
-            | "event_composite"
     )
+}
+
+fn is_spatial_request(kind: &str) -> bool {
+    matches!(
+        kind,
+        "spatial_aggregate" | "aux_register" | "event_composite"
+    )
+}
+
+/// Feature 004 archive, snapshot, and spatial requests.
+fn is_feature_004_request(kind: &str) -> bool {
+    matches!(kind, "archive_plan" | "archive_materialize")
+        || is_snapshot_request(kind)
+        || is_spatial_request(kind)
+}
+
+/// Requests whose backend payloads are sent directly as `result` bodies with `request_id`.
+fn is_plain_result_request(kind: &str) -> bool {
+    matches!(
+        kind,
+        "catalog_check" | "resolve_run" | "series" | "sql_session"
+    ) || is_map_request(kind)
+        || is_feature_004_request(kind)
 }
 
 /// Requests that occupy the single worker task slot.
-fn is_feature_004_request(kind: &str) -> bool {
-    matches!(
-        kind,
-        "archive_plan"
-            | "archive_materialize"
-            | "snapshot_list"
-            | "snapshot_inspect"
-            | "snapshot_verify"
-            | "snapshot_export"
-            | "snapshot_gc"
-            | "snapshot_query"
-            | "spatial_aggregate"
-            | "aux_register"
-            | "event_composite"
-    )
-}
-
 fn is_task_request(kind: &str) -> bool {
-    matches!(
-        kind,
-        "query"
-            | "export"
-            | "archive_plan"
-            | "archive_materialize"
-            | "snapshot_list"
-            | "snapshot_inspect"
-            | "snapshot_verify"
-            | "snapshot_export"
-            | "snapshot_gc"
-            | "snapshot_query"
-            | "spatial_aggregate"
-            | "aux_register"
-            | "event_composite"
-            | "series_plan"
-            | "catalog_check"
-            | "resolve_run"
-            | "series"
-            | "sql_session"
-    ) || is_map_request(kind)
+    matches!(kind, "query" | "export" | "series_plan") || is_plain_result_request(kind)
 }
 
 fn query_result_event_body(request_id: u64, payload: Value) -> Value {

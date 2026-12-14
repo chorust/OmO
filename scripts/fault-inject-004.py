@@ -11,7 +11,7 @@ from pathlib import Path
 from omo_worker_client import WorkerClient
 
 ROOT=Path(__file__).resolve().parents[1]
-STEPS=("old_sidecar_moved","data_moved","sidecar_moved")
+STEPS=("step1","step2","step3")
 
 def trial(client, body, expected):
     started=time.perf_counter()

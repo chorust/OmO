@@ -67,9 +67,9 @@ jobs:
             export CARGO_BUILD_JOBS="${{ matrix.build_jobs }}"
           fi
           cargo +1.100.0 build --release --locked --target "$TARGET" \
-            --bin omo-app --bin omo-worker
+            --bin omo-app --bin omo-worker --bin omo-archive
           archive="omobench-${TAG}-${ASSET}.tar.gz"
-          tar -C "target/${TARGET}/release" -czf "$archive" omo-app omo-worker
+          tar -C "target/${TARGET}/release" -czf "$archive" omo-app omo-worker omo-archive
           test -s "$archive"
           echo "ARCHIVE=${archive}" >> "$GITHUB_ENV"
 

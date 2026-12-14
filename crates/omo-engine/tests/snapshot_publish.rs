@@ -83,6 +83,40 @@ fn publication_refresh_keeps_earlier_revision_after_interrupted_commit_steps() {
     let first_data = parquet(&conn, dir.path(), 1);
     let first = publish_snapshot(&conn, dir.path(), &request, sidecar(), &first_data).unwrap();
     assert_eq!(first.revision, 1);
+    let inspected_first =
+        omo_engine::snapshot::inspect_snapshot(dir.path(), &first.snapshot_id).unwrap();
+    let engine_meta = inspected_first
+        .engine
+        .as_ref()
+        .expect("published sidecar must populate engine metadata");
+    assert!(
+        engine_meta
+            .get("duckdb_version")
+            .and_then(|v| v.as_str())
+            .is_some()
+    );
+    assert!(
+        engine_meta
+            .get("duckomo_version")
+            .and_then(|v| v.as_str())
+            .is_some()
+    );
+    assert!(
+        engine_meta
+            .get("channel")
+            .and_then(|v| v.as_str())
+            .is_some()
+    );
+    assert!(
+        engine_meta
+            .get("artifact_sha256")
+            .and_then(|v| v.as_str())
+            .is_some()
+    );
+    assert_eq!(
+        omo_engine::snapshot::find_cache_candidate(dir.path(), &hash).unwrap(),
+        Some(first.snapshot_id.clone())
+    );
     for step in [
         omo_engine::export::ExportStep::OldSidecarMoved,
         omo_engine::export::ExportStep::DataMoved,
@@ -125,6 +159,10 @@ fn publication_refresh_keeps_earlier_revision_after_interrupted_commit_steps() {
             .unwrap()
             .snapshot_id,
         second.snapshot_id
+    );
+    assert_eq!(
+        omo_engine::snapshot::find_cache_candidate(dir.path(), &hash).unwrap(),
+        Some(second.snapshot_id.clone())
     );
     assert_eq!(
         omo_engine::snapshot::inspect_snapshot(dir.path(), &first.snapshot_id)

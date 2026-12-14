@@ -24,20 +24,43 @@ pub enum InputError {
     DuckDb(String),
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BoundaryFormat {
+    GeoJson,
+    GeoParquet,
+}
+
 #[derive(Clone, Debug)]
-pub struct StagedInput {
+pub struct StagedBoundary {
+    pub path: PathBuf,
+    pub sha256: String,
+    pub format: BoundaryFormat,
+}
+
+#[derive(Clone, Debug)]
+pub struct StagedAuxTable {
     pub path: PathBuf,
     pub sha256: String,
     pub format: AuxTableFormat,
 }
 
-pub fn stage_boundary(data_dir: &Path, source: &Path) -> Result<StagedInput, InputError> {
-    stage(
+pub fn stage_boundary(data_dir: &Path, source: &Path) -> Result<StagedBoundary, InputError> {
+    let (path, sha256, ext) = stage_file(
         data_dir,
         source,
         "boundaries",
         &["geojson", "json", "parquet"],
-    )
+    )?;
+    let format = match ext.as_str() {
+        "geojson" | "json" => BoundaryFormat::GeoJson,
+        "parquet" => BoundaryFormat::GeoParquet,
+        _ => return Err(InputError::Invalid(format!("unsupported .{ext} boundary"))),
+    };
+    Ok(StagedBoundary {
+        path,
+        sha256,
+        format,
+    })
 }
 
 pub fn stage_auxiliary(
@@ -45,7 +68,17 @@ pub fn stage_auxiliary(
     data_dir: &Path,
     source: &Path,
 ) -> Result<AuxiliaryTableRef, InputError> {
-    let staged = stage(data_dir, source, "tables", &["csv", "parquet"])?;
+    let (path, sha256, ext) = stage_file(data_dir, source, "tables", &["csv", "parquet"])?;
+    let format = match ext.as_str() {
+        "csv" => AuxTableFormat::Csv,
+        "parquet" => AuxTableFormat::Parquet,
+        _ => return Err(InputError::Invalid(format!("unsupported .{ext} auxiliary"))),
+    };
+    let staged = StagedAuxTable {
+        path,
+        sha256,
+        format,
+    };
     let read = read_sql(&staged);
     let connection = conn
         .connection()
@@ -82,12 +115,12 @@ pub fn stage_auxiliary(
     })
 }
 
-pub fn stage(
+fn stage_file(
     data_dir: &Path,
     source: &Path,
     category: &str,
     extensions: &[&str],
-) -> Result<StagedInput, InputError> {
+) -> Result<(PathBuf, String, String), InputError> {
     if !source.is_absolute() {
         return Err(InputError::Invalid("input path must be absolute".into()));
     }
@@ -99,24 +132,7 @@ pub fn stage(
     if !extensions.contains(&ext.as_str()) {
         return Err(InputError::Invalid(format!("unsupported .{ext} input")));
     }
-    let format = if ext == "csv" {
-        AuxTableFormat::Csv
-    } else if ext == "parquet" {
-        AuxTableFormat::Parquet
-    } else {
-        AuxTableFormat::Parquet
-    };
-    let mut input = fs::File::open(source)?;
-    let mut hasher = Sha256::new();
-    let mut buffer = [0; 65536];
-    loop {
-        let n = input.read(&mut buffer)?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buffer[..n]);
-    }
-    let hash = format!("{:x}", hasher.finalize());
+    let hash = hash_path(source)?;
     let dir = data_dir.join("inputs").join(category);
     fs::create_dir_all(&dir)?;
     let target = dir.join(format!("{hash}.{ext}"));
@@ -140,11 +156,7 @@ pub fn stage(
         }
         fs::File::open(&dir)?.sync_all()?;
     }
-    Ok(StagedInput {
-        path: target,
-        sha256: hash,
-        format,
-    })
+    Ok((target, hash, ext))
 }
 
 fn hash_path(path: &Path) -> Result<String, InputError> {
@@ -161,7 +173,7 @@ fn hash_path(path: &Path) -> Result<String, InputError> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
-fn read_sql(input: &StagedInput) -> String {
+fn read_sql(input: &StagedAuxTable) -> String {
     let path = crate::series::quote_sql_literal(&input.path.to_string_lossy());
     match input.format {
         AuxTableFormat::Csv => format!("read_csv_auto({path}, header=true)"),

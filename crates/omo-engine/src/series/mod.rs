@@ -262,20 +262,6 @@ fn parse_simple_csv_row(line: &str) -> Vec<String> {
     out
 }
 
-pub(crate) fn archive_regions_sql(path: &Path) -> Result<String, SeriesError> {
-    let stations = read_canonical_stations(path)?;
-    if stations.is_empty() {
-        return Err(SeriesError::InvalidInput(
-            "station table contains no stations".into(),
-        ));
-    }
-    Ok(stations
-        .iter()
-        .map(plan_b::region_sql)
-        .collect::<Vec<_>>()
-        .join(", "))
-}
-
 pub fn normalize_longitude(longitude: f64) -> f64 {
     let mut normalized = longitude % 360.0;
     if normalized < -180.0 {

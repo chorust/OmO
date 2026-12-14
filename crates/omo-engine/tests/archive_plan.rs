@@ -1,5 +1,6 @@
 use omo_engine::{
     archive::{
+        ArchiveQuerySpec,
         adapter::{ArchiveSqlAdapter, DuckomoV04Adapter},
         planner::plan_archive_query,
     },
@@ -11,6 +12,7 @@ use sha2::{Digest, Sha256};
 fn catalog() -> Catalog {
     Catalog::parse(include_str!("../../../catalog/products.json")).unwrap()
 }
+
 fn scope() -> ArchiveSpatialScope {
     ArchiveSpatialScope::RegionalBbox {
         lat_min: 30.0,
@@ -20,36 +22,47 @@ fn scope() -> ArchiveSpatialScope {
     }
 }
 
+fn query_spec<'a>(
+    c: &'a Catalog,
+    entry_id: &'a str,
+    variable: &'a ArchiveVariableSpec,
+    scope: &'a ArchiveSpatialScope,
+    start_utc: &'a str,
+    end_utc: &'a str,
+    rollup: &'a TemporalRollup,
+) -> ArchiveQuerySpec<'a> {
+    ArchiveQuerySpec {
+        catalog_entry_id: entry_id,
+        catalog_version: &c.version,
+        variable,
+        scope,
+        start_utc,
+        end_utc,
+        rollup,
+    }
+}
+
 #[test]
 fn plan_partitions_year_chunk_seam_without_duplicate_slots() {
     let c = catalog();
     let variable = ArchiveVariableSpec::Single {
         entry_id: "copernicus_era5.temperature_2m".into(),
     };
-    let plan = plan_archive_query(
+    let s = scope();
+    let rollup = TemporalRollup::Hourly;
+    let spec = query_spec(
         &c,
         "copernicus_era5.temperature_2m",
-        &c.version,
         &variable,
-        &scope(),
+        &s,
         "2021-12-20T00:00:00Z",
         "2022-01-10T23:00:00Z",
-        &TemporalRollup::Hourly,
-        None,
-    )
-    .unwrap();
+        &rollup,
+    );
+    let plan = plan_archive_query(&c, &spec, None).unwrap();
     assert_eq!(plan.total_time_slots, 528);
     assert_eq!(plan.available_start_utc, "1940-01-01T00:00:00Z");
-    let key = omo_engine::archive::archive_key(
-        "copernicus_era5.temperature_2m",
-        &c.version,
-        &variable,
-        &scope(),
-        "2021-12-20T00:00:00Z",
-        "2022-01-10T23:00:00Z",
-        &TemporalRollup::Hourly,
-    )
-    .unwrap();
+    let key = omo_engine::archive::archive_key(&spec).unwrap();
     assert_eq!(
         plan.canonical_request_hash,
         omo_engine::snapshot::canonical_request_hash(&key).unwrap()
@@ -75,18 +88,18 @@ fn plan_rejects_sst_local_coverage_and_handles_antimeridian() {
     let variable = ArchiveVariableSpec::Single {
         entry_id: "copernicus_era5.sea_surface_temperature".into(),
     };
-    let sst_error = plan_archive_query(
+    let s = scope();
+    let rollup = TemporalRollup::Hourly;
+    let sst_spec = query_spec(
         &c,
         "copernicus_era5.sea_surface_temperature",
-        &c.version,
         &variable,
-        &scope(),
+        &s,
         "2020-01-01T00:00:00Z",
         "2020-01-02T00:00:00Z",
-        &TemporalRollup::Hourly,
-        None,
-    )
-    .unwrap_err();
+        &rollup,
+    );
+    let sst_error = plan_archive_query(&c, &sst_spec, None).unwrap_err();
     assert!(
         sst_error.to_string().contains("2025-04-24T00:00:00Z"),
         "{sst_error}"
@@ -100,18 +113,16 @@ fn plan_rejects_sst_local_coverage_and_handles_antimeridian() {
         lon_min: 170.0,
         lon_max: -120.0,
     };
-    let plan = plan_archive_query(
+    let wrapped_spec = query_spec(
         &c,
         "copernicus_era5.temperature_2m",
-        &c.version,
         &temp,
         &wrapped,
         "2022-01-01T00:00:00Z",
         "2022-01-01T01:00:00Z",
-        &TemporalRollup::Hourly,
-        None,
-    )
-    .unwrap();
+        &rollup,
+    );
+    let plan = plan_archive_query(&c, &wrapped_spec, None).unwrap();
     assert_eq!(
         plan.normalized_lon_spans,
         vec![[170.0, 180.0], [-180.0, -120.0]]
@@ -129,25 +140,21 @@ fn adapter_routes_year_and_unpadded_chunks_through_direct_reader() {
     let variable = ArchiveVariableSpec::Single {
         entry_id: entry.id.clone(),
     };
-    let plan = plan_archive_query(
+    let s = scope();
+    let rollup = TemporalRollup::Hourly;
+    let spec = query_spec(
         &c,
         &entry.id,
-        &c.version,
         &variable,
-        &scope(),
+        &s,
         "2021-12-31T23:00:00Z",
         "2022-01-01T00:00:00Z",
-        &TemporalRollup::Hourly,
-        None,
-    )
-    .unwrap();
+        &rollup,
+    );
+    let plan = plan_archive_query(&c, &spec, None).unwrap();
     let adapter = DuckomoV04Adapter;
-    let year = adapter
-        .select_sql(entry, &plan.segments[0], &scope())
-        .unwrap();
-    let chunk = adapter
-        .select_sql(entry, &plan.segments[1], &scope())
-        .unwrap();
+    let year = adapter.select_sql(entry, &plan.segments[0], &s).unwrap();
+    let chunk = adapter.select_sql(entry, &plan.segments[1], &s).unwrap();
     assert!(year.contains("read_om("));
     assert!(chunk.contains("read_om("));
     assert!(chunk.contains("chunk_904.om"));
@@ -167,18 +174,18 @@ fn padded_chunks_use_strict_series_reader_and_preserve_zero_padding() {
     let variable = ArchiveVariableSpec::Single {
         entry_id: entry_id.clone(),
     };
-    let plan = plan_archive_query(
+    let s = scope();
+    let rollup = TemporalRollup::Hourly;
+    let spec = query_spec(
         &c,
         &entry_id,
-        &c.version,
         &variable,
-        &scope(),
+        &s,
         "2022-01-01T00:00:00Z",
         "2022-01-01T01:00:00Z",
-        &TemporalRollup::Hourly,
-        None,
-    )
-    .unwrap();
+        &rollup,
+    );
+    let plan = plan_archive_query(&c, &spec, None).unwrap();
     assert_eq!(
         plan.segments[0].object_url,
         "s3://openmeteo/data/copernicus_era5/temperature_2m/chunk_0904.om"
@@ -189,7 +196,7 @@ fn padded_chunks_use_strict_series_reader_and_preserve_zero_padding() {
     );
     let entry = c.entries.iter().find(|e| e.id == entry_id).unwrap();
     let sql = DuckomoV04Adapter
-        .select_sql(entry, &plan.segments[0], &scope())
+        .select_sql(entry, &plan.segments[0], &s)
         .unwrap();
     assert!(sql.contains("read_om_series("));
     assert!(sql.contains("chunk_time_length := 504"));
@@ -201,18 +208,18 @@ fn chunk_only_unpadded_route_selects_chunk_905_with_partial_tail_bounds() {
     let variable = ArchiveVariableSpec::Single {
         entry_id: "copernicus_era5.temperature_2m".into(),
     };
-    let plan = plan_archive_query(
+    let s = scope();
+    let rollup = TemporalRollup::Hourly;
+    let spec = query_spec(
         &c,
         "copernicus_era5.temperature_2m",
-        &c.version,
         &variable,
-        &scope(),
+        &s,
         "2022-01-22T03:00:00Z",
         "2022-01-22T07:00:00Z",
-        &TemporalRollup::Hourly,
-        None,
-    )
-    .unwrap();
+        &rollup,
+    );
+    let plan = plan_archive_query(&c, &spec, None).unwrap();
     assert_eq!(plan.segments.len(), 1);
     assert_eq!(
         plan.segments[0].object_url,
@@ -239,18 +246,17 @@ fn station_scope_uses_canonical_reader_and_verified_digest() {
         stations_sha256: format!("{:x}", Sha256::digest(bytes)),
         max_distance_m: 20_000,
     };
-    let plan = plan_archive_query(
+    let rollup = TemporalRollup::Hourly;
+    let spec = query_spec(
         &c,
         "copernicus_era5.temperature_2m",
-        &c.version,
         &variable,
         &scope,
         "2022-01-01T00:00:00Z",
         "2022-01-01T01:00:00Z",
-        &TemporalRollup::Hourly,
-        None,
-    )
-    .unwrap();
+        &rollup,
+    );
+    let plan = plan_archive_query(&c, &spec, None).unwrap();
     assert_eq!(plan.spatial_cell_count, 1);
     assert_eq!(
         plan.segments[0].adapter_route,
@@ -267,26 +273,23 @@ fn station_scope_uses_canonical_reader_and_verified_digest() {
     assert!(station_sql.contains("read_om_regions("));
     assert!(station_sql.contains("regions := [{"));
     assert!(station_sql.contains("'id':'S1'"));
+    assert!(station_sql.contains("om_source.object_version::VARCHAR AS object_version"));
     assert!(!station_sql.contains("read_csv_auto"));
     let bad = ArchiveSpatialScope::Stations {
         stations_ref: path.to_string_lossy().into_owned(),
         stations_sha256: "0".repeat(64),
         max_distance_m: 20_000,
     };
-    assert!(
-        plan_archive_query(
-            &c,
-            "copernicus_era5.temperature_2m",
-            &c.version,
-            &variable,
-            &bad,
-            "2022-01-01T00:00:00Z",
-            "2022-01-01T01:00:00Z",
-            &TemporalRollup::Hourly,
-            None
-        )
-        .is_err()
+    let bad_spec = query_spec(
+        &c,
+        "copernicus_era5.temperature_2m",
+        &variable,
+        &bad,
+        "2022-01-01T00:00:00Z",
+        "2022-01-01T01:00:00Z",
+        &rollup,
     );
+    assert!(plan_archive_query(&c, &bad_spec, None).is_err());
 }
 
 #[test]
@@ -295,24 +298,24 @@ fn global_eighty_year_plan_rejects_budget_without_remote_work() {
     let variable = ArchiveVariableSpec::Single {
         entry_id: "copernicus_era5.temperature_2m".into(),
     };
-    let started = std::time::Instant::now();
-    let plan = plan_archive_query(
+    let global = ArchiveSpatialScope::RegionalBbox {
+        lat_min: -90.0,
+        lat_max: 90.0,
+        lon_min: -180.0,
+        lon_max: 179.75,
+    };
+    let rollup = TemporalRollup::Hourly;
+    let spec = query_spec(
         &c,
         "copernicus_era5.temperature_2m",
-        &c.version,
         &variable,
-        &ArchiveSpatialScope::RegionalBbox {
-            lat_min: -90.0,
-            lat_max: 90.0,
-            lon_min: -180.0,
-            lon_max: 179.75,
-        },
+        &global,
         "1945-01-01T00:00:00Z",
         "2024-12-31T23:00:00Z",
-        &TemporalRollup::Hourly,
-        None,
-    )
-    .unwrap();
+        &rollup,
+    );
+    let started = std::time::Instant::now();
+    let plan = plan_archive_query(&c, &spec, None).unwrap();
     assert!(matches!(
         plan.budget_check,
         omo_protocol::archive::BudgetVerdict::Exceeded { .. }
@@ -323,7 +326,7 @@ fn global_eighty_year_plan_rejects_budget_without_remote_work() {
 }
 
 #[test]
-fn full_world_bbox_counts_every_grid_cell_and_emits_unrestricted_longitude_filter() {
+fn full_world_and_zonal_bbox_preserve_latitude_filter_without_longitude_clause() {
     let c = catalog();
     let variable = ArchiveVariableSpec::Single {
         entry_id: "copernicus_era5.temperature_2m".into(),
@@ -334,30 +337,51 @@ fn full_world_bbox_counts_every_grid_cell_and_emits_unrestricted_longitude_filte
         lon_min: -180.0,
         lon_max: 180.0,
     };
-    let plan = plan_archive_query(
+    let rollup = TemporalRollup::Hourly;
+    let world_spec = query_spec(
         &c,
         "copernicus_era5.temperature_2m",
-        &c.version,
         &variable,
         &world,
         "2022-01-01T00:00:00Z",
         "2022-01-01T00:00:00Z",
-        &TemporalRollup::Hourly,
-        None,
-    )
-    .unwrap();
+        &rollup,
+    );
+    let plan = plan_archive_query(&c, &world_spec, None).unwrap();
     assert_eq!(plan.spatial_cell_count, 1440 * 721);
     let entry = c
         .entries
         .iter()
         .find(|e| e.id == "copernicus_era5.temperature_2m")
         .unwrap();
-    assert!(
-        DuckomoV04Adapter
-            .select_sql(entry, &plan.segments[0], &world)
-            .unwrap()
-            .contains("AND TRUE")
+    let world_sql = DuckomoV04Adapter
+        .select_sql(entry, &plan.segments[0], &world)
+        .unwrap();
+    assert!(world_sql.contains("AND lat BETWEEN -90 AND 90"));
+    assert!(!world_sql.contains("lon BETWEEN"));
+
+    let zonal = ArchiveSpatialScope::RegionalBbox {
+        lat_min: 10.0,
+        lat_max: 20.0,
+        lon_min: -180.0,
+        lon_max: 180.0,
+    };
+    let zonal_spec = query_spec(
+        &c,
+        "copernicus_era5.temperature_2m",
+        &variable,
+        &zonal,
+        "2022-01-01T00:00:00Z",
+        "2022-01-01T00:00:00Z",
+        &rollup,
     );
+    let zonal_plan = plan_archive_query(&c, &zonal_spec, None).unwrap();
+    let zonal_sql = DuckomoV04Adapter
+        .select_sql(entry, &zonal_plan.segments[0], &zonal)
+        .unwrap();
+    assert!(zonal_sql.contains("AND lat BETWEEN 10 AND 20"));
+    assert!(!zonal_sql.contains("AND TRUE"));
+    assert!(!zonal_sql.contains("lon BETWEEN"));
 }
 
 #[test]
@@ -368,18 +392,18 @@ fn paired_wind_plan_intersects_component_coverage_and_polar_boxes_are_bounded() 
         v_entry_id: "copernicus_era5.wind_v_component_10m".into(),
         output_name: "wind_speed_10m".into(),
     };
-    let plan = plan_archive_query(
+    let s = scope();
+    let rollup = TemporalRollup::Hourly;
+    let spec = query_spec(
         &c,
         "copernicus_era5.wind_u_component_10m",
-        &c.version,
         &variable,
-        &scope(),
+        &s,
         "2022-01-01T00:00:00Z",
         "2022-01-01T02:00:00Z",
-        &TemporalRollup::Hourly,
-        None,
-    )
-    .unwrap();
+        &rollup,
+    );
+    let plan = plan_archive_query(&c, &spec, None).unwrap();
     assert_eq!(plan.segments.len(), 2);
     assert_eq!(plan.available_start_utc, "1940-01-01T00:00:00Z");
     assert_eq!(
@@ -392,20 +416,19 @@ fn paired_wind_plan_intersects_component_coverage_and_polar_boxes_are_bounded() 
         lon_min: -180.0,
         lon_max: 180.0,
     };
-    let polar_plan = plan_archive_query(
+    let temp = ArchiveVariableSpec::Single {
+        entry_id: "copernicus_era5.temperature_2m".into(),
+    };
+    let polar_spec = query_spec(
         &c,
         "copernicus_era5.temperature_2m",
-        &c.version,
-        &ArchiveVariableSpec::Single {
-            entry_id: "copernicus_era5.temperature_2m".into(),
-        },
+        &temp,
         &polar,
         "2022-01-01T00:00:00Z",
         "2022-01-01T00:00:00Z",
-        &TemporalRollup::Hourly,
-        None,
-    )
-    .unwrap();
+        &rollup,
+    );
+    let polar_plan = plan_archive_query(&c, &polar_spec, None).unwrap();
     assert!(polar_plan.spatial_cell_count > 0);
 }
 
@@ -429,20 +452,18 @@ fn wind_components_reject_non_intersecting_annual_coverage() {
         v_entry_id: "copernicus_era5.wind_v_component_10m".into(),
         output_name: "wind_speed".into(),
     };
-    assert!(
-        plan_archive_query(
-            &c,
-            "copernicus_era5.wind_u_component_10m",
-            &c.version,
-            &variable,
-            &scope(),
-            "1999-12-31T23:00:00Z",
-            "2000-01-01T00:00:00Z",
-            &TemporalRollup::Hourly,
-            None
-        )
-        .is_err()
+    let s = scope();
+    let rollup = TemporalRollup::Hourly;
+    let spec = query_spec(
+        &c,
+        "copernicus_era5.wind_u_component_10m",
+        &variable,
+        &s,
+        "1999-12-31T23:00:00Z",
+        "2000-01-01T00:00:00Z",
+        &rollup,
     );
+    assert!(plan_archive_query(&c, &spec, None).is_err());
 }
 
 #[test]
@@ -451,18 +472,18 @@ fn planner_uses_checked_year_chunk_and_rollup_counts() {
     let variable = ArchiveVariableSpec::Single {
         entry_id: "copernicus_era5.temperature_2m".into(),
     };
-    let plan = plan_archive_query(
+    let s = scope();
+    let rollup = TemporalRollup::Daily { op: None };
+    let spec = query_spec(
         &c,
         "copernicus_era5.temperature_2m",
-        &c.version,
         &variable,
-        &scope(),
+        &s,
         "2024-02-28T00:00:00Z",
         "2024-03-01T23:00:00Z",
-        &TemporalRollup::Daily { op: None },
-        None,
-    )
-    .unwrap();
+        &rollup,
+    );
+    let plan = plan_archive_query(&c, &spec, None).unwrap();
     assert_eq!(plan.total_time_slots, 72);
     assert_eq!(plan.estimated_output_rows, plan.spatial_cell_count * 3);
     assert_eq!(

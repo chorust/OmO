@@ -11,6 +11,7 @@ use omo_protocol::{
         ArchiveWindowPlan, BudgetVerdict, PlannedObjectSegment, ReadBudget, Season, TemporalRollup,
     },
     series::{ArchiveLayout, CatalogEntry, ChunkArchiveSpec, YearArchiveSpec},
+    snapshot::{CanonicalSnapshotKey, SnapshotKind},
     utc::{format_utc_rfc3339, parse_utc_rfc3339},
 };
 use serde_json::json;
@@ -18,6 +19,61 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::{catalog::Catalog, snapshot::canonical_request_hash};
+
+/// Shared archive query parameters bundled to eliminate repeated argument lists across planning,
+/// hashing, and materialization.
+#[derive(Clone, Copy, Debug)]
+pub struct ArchiveQuerySpec<'a> {
+    pub catalog_entry_id: &'a str,
+    pub catalog_version: &'a str,
+    pub variable: &'a ArchiveVariableSpec,
+    pub scope: &'a ArchiveSpatialScope,
+    pub start_utc: &'a str,
+    pub end_utc: &'a str,
+    pub rollup: &'a TemporalRollup,
+}
+
+pub fn snapshot_kind_for(scope: &ArchiveSpatialScope, rollup: &TemporalRollup) -> SnapshotKind {
+    match (
+        matches!(scope, ArchiveSpatialScope::Stations { .. }),
+        matches!(rollup, TemporalRollup::Hourly),
+    ) {
+        (true, true) => SnapshotKind::ArchiveStationSeries,
+        (true, false) => SnapshotKind::ArchiveStationRollup,
+        (false, true) => SnapshotKind::ArchiveGridHourly,
+        (false, false) => SnapshotKind::ArchiveGridRollup,
+    }
+}
+
+pub fn build_archive_snapshot_key(
+    spec: &ArchiveQuerySpec<'_>,
+) -> Result<CanonicalSnapshotKey, ArchivePlanError> {
+    let mut values = BTreeMap::new();
+    values.insert("catalog_entry_id".into(), json!(spec.catalog_entry_id));
+    values.insert("catalog_version".into(), json!(spec.catalog_version));
+    values.insert(
+        "variable".into(),
+        serde_json::to_value(spec.variable)
+            .map_err(|error| ArchivePlanError::InvalidRequest(error.to_string()))?,
+    );
+    values.insert(
+        "scope".into(),
+        serde_json::to_value(spec.scope)
+            .map_err(|error| ArchivePlanError::InvalidRequest(error.to_string()))?,
+    );
+    values.insert("start_utc".into(), json!(spec.start_utc));
+    values.insert("end_utc".into(), json!(spec.end_utc));
+    values.insert(
+        "rollup".into(),
+        serde_json::to_value(spec.rollup)
+            .map_err(|error| ArchivePlanError::InvalidRequest(error.to_string()))?,
+    );
+    Ok(CanonicalSnapshotKey {
+        key_version: 1,
+        kind: snapshot_kind_for(spec.scope, spec.rollup),
+        values,
+    })
+}
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ArchivePlanError {
@@ -34,15 +90,18 @@ pub enum ArchivePlanError {
 /// Plan a request using catalog-declared coverage only; it performs no DuckDB or network I/O.
 pub fn plan_archive_query(
     catalog: &Catalog,
-    catalog_entry_id: &str,
-    catalog_version: &str,
-    variable: &ArchiveVariableSpec,
-    scope: &ArchiveSpatialScope,
-    start_utc: &str,
-    end_utc: &str,
-    rollup: &TemporalRollup,
+    spec: &ArchiveQuerySpec<'_>,
     budget: Option<&ReadBudget>,
 ) -> Result<ArchiveWindowPlan, ArchivePlanError> {
+    let ArchiveQuerySpec {
+        catalog_entry_id,
+        variable,
+        scope,
+        start_utc,
+        end_utc,
+        rollup,
+        ..
+    } = *spec;
     let primary = catalog
         .entries
         .iter()
@@ -245,37 +304,7 @@ pub fn plan_archive_query(
         .ok_or_else(|| {
             ArchivePlanError::InvalidRequest("selected byte estimate overflow".into())
         })?;
-    let mut key_values = BTreeMap::new();
-    key_values.insert("catalog_entry_id".into(), json!(catalog_entry_id));
-    key_values.insert("catalog_version".into(), json!(catalog_version));
-    key_values.insert(
-        "variable".into(),
-        serde_json::to_value(variable).unwrap_or_default(),
-    );
-    key_values.insert(
-        "scope".into(),
-        serde_json::to_value(scope).unwrap_or_default(),
-    );
-    key_values.insert("start_utc".into(), json!(start_utc));
-    key_values.insert("end_utc".into(), json!(end_utc));
-    key_values.insert(
-        "rollup".into(),
-        serde_json::to_value(rollup).unwrap_or_default(),
-    );
-    let kind = match (
-        matches!(scope, ArchiveSpatialScope::Stations { .. }),
-        matches!(rollup, TemporalRollup::Hourly),
-    ) {
-        (true, true) => omo_protocol::snapshot::SnapshotKind::ArchiveStationSeries,
-        (true, false) => omo_protocol::snapshot::SnapshotKind::ArchiveStationRollup,
-        (false, true) => omo_protocol::snapshot::SnapshotKind::ArchiveGridHourly,
-        (false, false) => omo_protocol::snapshot::SnapshotKind::ArchiveGridRollup,
-    };
-    let key = omo_protocol::snapshot::CanonicalSnapshotKey {
-        key_version: 1,
-        kind,
-        values: key_values,
-    };
+    let key = build_archive_snapshot_key(spec)?;
     let canonical_request_hash = canonical_request_hash(&key)
         .map_err(|error| ArchivePlanError::InvalidRequest(error.to_string()))?;
     Ok(ArchiveWindowPlan {

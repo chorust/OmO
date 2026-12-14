@@ -24,6 +24,7 @@ use crate::{
 pub struct CompositeResult {
     pub snapshot: MaterializedSnapshotSummary,
     pub cache_hit: bool,
+    pub diagnostics: Vec<String>,
 }
 
 pub fn event_composite(
@@ -96,9 +97,11 @@ pub fn event_composite(
     let hash = canonical_request_hash(&key)?;
     if !force_refresh {
         if let Some(s) = find_verified_snapshot(data_dir, &hash)? {
+            let diagnostics = s.diagnostics.clone();
             return Ok(CompositeResult {
-                snapshot: summary(s),
+                snapshot: s.into(),
                 cache_hit: true,
+                diagnostics,
             });
         }
     }
@@ -331,6 +334,7 @@ pub fn event_composite(
         )
         .map_err(|e| SpatialError::Query(e.to_string()))?;
     let columns = describe(connection, &out_sql)?;
+    let diagnostics = Vec::new();
     let sidecar = SnapshotSidecarV1 {
         schema: omo_protocol::export::SNAPSHOT_SIDECAR_SCHEMA.into(),
         snapshot_id: String::new(),
@@ -367,7 +371,7 @@ pub fn event_composite(
             ..Default::default()
         },
         parameters: std::collections::BTreeMap::new(),
-        diagnostics: vec![],
+        diagnostics: diagnostics.clone(),
         engine: None,
         attribution: source.attribution,
     };
@@ -375,6 +379,7 @@ pub fn event_composite(
     Ok(CompositeResult {
         snapshot,
         cache_hit: false,
+        diagnostics,
     })
 }
 
@@ -495,16 +500,4 @@ fn describe(conn: &duckdb::Connection, path: &str) -> Result<Vec<SnapshotColumn>
     .map_err(|e| SpatialError::Query(e.to_string()))?
     .collect::<Result<Vec<_>, _>>()
     .map_err(|e| SpatialError::Query(e.to_string()))
-}
-fn summary(s: omo_protocol::snapshot::SnapshotSidecarV1) -> MaterializedSnapshotSummary {
-    MaterializedSnapshotSummary {
-        snapshot_id: s.snapshot_id,
-        revision: s.revision,
-        snapshot_kind: s.snapshot_kind,
-        canonical_request_hash: s.canonical_request_hash,
-        created_at: s.created_at,
-        rows: s.data.rows,
-        bytes: s.data.bytes,
-        parquet_sha256: s.data.sha256,
-    }
 }

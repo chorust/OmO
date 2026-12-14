@@ -190,28 +190,19 @@ fn chunk_indices(start_seconds: i64, end_seconds: i64) -> Result<Vec<i64>, Serie
     Ok((first..=last).collect())
 }
 
-pub(crate) fn region_sql(station: &Station) -> String {
+fn region_sql(station: &Station) -> String {
     let normalized_longitude = normalize_longitude(station.longitude);
     let min_lon = normalized_longitude - BUFFER_DEGREES;
     let max_lon = normalized_longitude + BUFFER_DEGREES;
     let min_lat = station.latitude - BUFFER_DEGREES;
     let max_lat = station.latitude + BUFFER_DEGREES;
-    let mut wkb = Vec::with_capacity(93);
-    wkb.extend_from_slice(&[1, 3, 0, 0, 0, 1, 0, 0, 0, 5, 0, 0, 0]);
-    for (lon, lat) in [
-        (min_lon, min_lat),
-        (max_lon, min_lat),
-        (max_lon, max_lat),
-        (min_lon, max_lat),
-        (min_lon, min_lat),
-    ] {
-        wkb.extend_from_slice(&lon.to_le_bytes());
-        wkb.extend_from_slice(&lat.to_le_bytes());
-    }
+    let wkt = format!(
+        "POLYGON(({min_lon:.17} {min_lat:.17},{max_lon:.17} {min_lat:.17},{max_lon:.17} {max_lat:.17},{min_lon:.17} {max_lat:.17},{min_lon:.17} {min_lat:.17}))"
+    );
     format!(
-        "{{'id':{},'wkb':from_hex('{}')}}",
+        "{{'id':{},'wkb':ST_AsWKB(ST_GeomFromText({}))}}",
         quote_sql_literal(&station.station_id),
-        hex::encode(wkb)
+        quote_sql_literal(&wkt)
     )
 }
 
