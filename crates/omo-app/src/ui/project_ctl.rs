@@ -9,7 +9,7 @@ use std::{
 };
 
 use nsh_base::alert_dialog;
-use nsh_core::{desktop::WindowAttributes, element::desktop::main_window, prelude::*};
+use nsh_core::{desktop::WindowAttributes, element::desktop::current_window, prelude::*};
 use omo_project::{
     doc::{CatalogSelection, ProjectDoc, SqlTab},
     new_doc_id,
@@ -351,17 +351,21 @@ impl ProjectController {
 
     /// Reactive window title and the unsaved-changes close guard. Call while rendering.
     pub fn install_window(&self) {
+        let window = current_window();
         let title_source = self.clone();
+        let window_for_title = window.clone();
         effect(move || {
             let title = title_source.title();
             let mut attributes = WindowAttributes::default();
             attributes.title = Some(title);
             attributes.close_on_press = Some(false);
-            main_window().set(attributes);
+            window_for_title.set(attributes);
         });
         let this = self.clone();
-        main_window().on_close_press(move |_reason| {
-            let close = Rc::new(|| main_window().close());
+        let window_for_close = window.clone();
+        window.on_close_press(move |_reason| {
+            let window = window_for_close.clone();
+            let close = Rc::new(move || window.close());
             this.guard(close);
         });
     }

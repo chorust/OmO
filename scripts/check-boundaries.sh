@@ -162,8 +162,8 @@ def static_violations(base: pathlib.Path) -> list[str]:
     for name, spec in workspace.items():
         if name.startswith("nsh-"):
             version = spec.get("version") if isinstance(spec, dict) else spec
-            if version != "=0.5.1":
-                violations.append(f"workspace: {name} must be pinned to =0.5.1, found {version!r}")
+            if version != "=0.7.2":
+                violations.append(f"workspace: {name} must be pinned to =0.7.2, found {version!r}")
 
     for manifest in manifest_paths(base):
         data = tomllib.loads(manifest.read_text())
@@ -174,8 +174,8 @@ def static_violations(base: pathlib.Path) -> list[str]:
                 if isinstance(spec, dict) and spec.get("workspace") is True:
                     spec = workspace.get(name)
                 version = spec.get("version") if isinstance(spec, dict) else spec
-                if version != "=0.5.1":
-                    violations.append(f"{manifest}: {name} must be pinned to =0.5.1, found {version!r}")
+                if version != "=0.7.2":
+                    violations.append(f"{manifest}: {name} must be pinned to =0.7.2, found {version!r}")
 
     engine_path, engine_data = package_manifest(base, "omo-engine")
     engine_deps = engine_data.get("dependencies", {})

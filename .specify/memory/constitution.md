@@ -1,7 +1,7 @@
 <!--
 SYNC IMPACT REPORT
 ==================
-Version change: (unversioned stock template) → 1.0.0 → 1.1.0 → 1.2.0 → 1.3.0
+Version change: (unversioned stock template) → 1.0.0 → 1.1.0 → 1.2.0 → 1.3.0 → 1.4.0
 Bump rationale: MAJOR (initial ratification) — the stock Spec Kit placeholder template is
 replaced by the first real omobench constitution; MINOR (1.1.0) amends Principle VII for the
 user-approved, content-addressed Duckling snapshot selected for feature 001; MINOR (1.2.0)
@@ -12,7 +12,11 @@ records the user-approved cross-platform release & CI policy: Spark (`linux_arm6
 full interactive GUI acceptance while other target platforms (`linux_amd64`, `osx_arm64`, and
 build-only `macos-15-intel`) are verified and published directly via GitHub Actions CI
 (`ci.yml`, including native Duckomo bootstrap & live-worker smoke on locked platforms) and
-`release.yml`, engaging dedicated target hardware only if CI or release execution fails.
+`release.yml`, engaging dedicated target hardware only if CI or release execution fails;
+MINOR (1.4.0, 2026-11-28) amends Principle II for the user-approved NSH pin upgrade from
+`=0.5.1` to `=0.7.2` (pure Rust, `default-features = false`, still zero QuickJS until L2)
+after root-causing M2 `S0-NSH070` as NSH 0.7+ Window Model v2 (`desktop::window()` +
+`current_window()`), backed by Spark X11 GUI regression and boundary-check evidence.
 
 Principles (template slot → new title):
   - [PRINCIPLE_1_NAME] → I. UI-Free Core Crates
@@ -87,8 +91,9 @@ must stay out of the UI process.
 ### II. One Native Shell: NSH Pure Rust, Exactly Pinned
 
 - The main shell is an NSH **pure-Rust** application. All `nsh-*` crates MUST be pinned exactly
-  (`=0.5.1` until a ratified amendment changes the pin). `Cargo.lock` is committed and every
-  build and CI job uses `--locked`.
+  (`=0.7.2` per 1.4.0 amendment, upgraded from `=0.5.1` with Window Model v2 `desktop::window()`
+  migration and Spark X11 verification). `Cargo.lock` is committed and every build and CI job
+  uses `--locked`.
 - Embedding MUST NOT be used: no NSH inside GPUI (`nsh-platform-gpui` AppView) and no GPUI
   inside NSH. `nsh-platform-gpui` and `gpui*` MUST NOT appear in the dependency tree.
 - The shell MUST NOT return to Tauri.
@@ -216,9 +221,8 @@ auditable.
 
 ## Technology & Platform Constraints
 
-- **Language/toolchain**: Rust, with `rust-toolchain.toml` pinned. The toolchain MUST meet the
-  MSRV declared by the pinned crates. `nsh-* 0.5.1` declares `rust-version = 1.97` (crates.io,
-  2026-11-16). The pin is chosen and recorded in M0.
+- **Language/toolchain**: Rust, with `rust-toolchain.toml` pinned (`1.100.0`). The toolchain MUST
+  meet the MSRV declared by the pinned crates. `nsh-* 0.7.2` declares `rust-version = 1.97`.
 - **Workspace**: `resolver = "2"`, a committed `Cargo.lock`, and `--locked` everywhere.
 - **Platforms**: macOS 14+ arm64 (AppKit), Linux glibc x86_64 and aarch64 (GTK ≥ 4.14, both
   Wayland and X11). The reference aarch64 host is `lizhan-spark` (Ubuntu 24.04.4).
@@ -286,4 +290,4 @@ auditable.
   milestone exit review.
 - Runtime guidance and open questions are tracked in `.specify/memory/roadmap.md`.
 
-**Version**: 1.3.0 | **Ratified**: 2026-11-16 | **Last Amended**: 2026-11-21
+**Version**: 1.4.0 | **Ratified**: 2026-11-16 | **Last Amended**: 2026-11-28

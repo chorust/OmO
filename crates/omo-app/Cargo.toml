@@ -33,12 +33,12 @@ uuid.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 nsh-core = { workspace = true, optional = true }
 nsh-base = { workspace = true, optional = true }
-nsh-platform-linux = { version = "=0.5.1", default-features = false, features = ["editor", "highlight", "plot"], optional = true }
+nsh-platform-linux = { version = "=0.7.2", default-features = false, features = ["editor", "highlight", "plot"], optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 nsh-core = { workspace = true, optional = true }
 nsh-base = { workspace = true, optional = true }
-nsh-platform-macos = { version = "=0.5.1", default-features = false, features = ["editor", "highlight", "plot"], optional = true }
+nsh-platform-macos = { version = "=0.7.2", default-features = false, features = ["editor", "highlight", "plot"], optional = true }
 
 [lib]
 path = "src/lib.rs"

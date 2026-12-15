@@ -1,4 +1,34 @@
 <!--
+SYNC IMPACT REPORT (1.1.0, 2026-11-27)
+=====================================
+Version change: 1.0.9 → 1.1.0
+Bump rationale: MINOR — expand post-M2 roadmap into the user-approved interactive Data Notebook
+track (004–007) backed by Open-Meteo S3 ERA5 (via thin adaptation over pinned `duckomo v0.4.0`),
+external Agent CLI/MCP editing & querying, L1 declarative science views, and L2 NSH generative TSX
+`AppView` sandboxing, while retaining Dynamical Icechunk as 008; resolve OQ-8a, OQ-8b, and OQ-8c.
+
+Changes this revision:
+  - Added 004 (`specced`: `specs/004-era5-archive-cache-spatial/spec.md`): thin Open-Meteo S3
+    ERA5 adapter over `duckomo v0.4.0` (`read_om_series` for `chunk_N.om`, thin SQL/URI routing
+    for `year_YYYY.om`), budgeted S3 reads, materialized local Parquet cache with provenance,
+    and DuckDB `spatial` province/basin aggregation & event-consistency statistics.
+  - Restructured dynamic reports into 005 (Notebook Core `.omonb/` + Isolated Report Worker +
+    External Agent CLI/MCP), 006 (L1 Declarative Interactive Science Views), and 007 (L2
+    Generative NSH TSX `AppView` Sandbox with NSH `0.7.1`/X11 pre-gate spike + end-to-end
+    El Niño interactive Notebook acceptance benchmark).
+  - Renumbered Dynamical Icechunk Source from 005 → 008 (`needs-info`), preserving OQ-7.
+  - Updated OQ-3 with upstream `duckomo` request for `read_om_series` hybrid `year_YYYY.om` +
+    `chunk_N.om` routing and `copernicus_era5` default registration.
+  - Resolved OQ-8a (Notebook-scoped versioned declarative ViewSpec for L1 + NSH TSX `AppView`
+    for L2), OQ-8b (external Agent first via `omo-nb` CLI/MCP), and OQ-8c (two-tier model:
+    budgeted S3 materialization into local Parquet snapshots + strict snapshot-only Report Worker
+    for view rendering).
+
+Specs affected: 004, 005, 006, 007, 008
+Open questions added/resolved: OQ-8a, OQ-8b, OQ-8c resolved; OQ-3 updated; OQ-8d remains open.
+-->
+
+<!--
 SYNC IMPACT REPORT (1.0.9, 2026-11-27)
 =====================================
 Version change: 1.0.8 → 1.0.9
@@ -157,9 +187,11 @@ Status legend (lifecycle): **undecided** · **needs-info** · **planned** ·
 - **C-01 — Product identity:** The product is **omobench**, alias `duckomo-workbench`. It is
   not DuckOMO Benchmark and not Tonust. The workspace is `chorust/OmO`; the final repo name
   and org are OQ-1. (Design §2.3)
-- **C-02 — Shell:** NSH pure Rust, `nsh-* =0.5.1`. No NSH↔GPUI embedding and no Tauri. The
-  only fallback is a whole-UI-layer GPUI Kit swap after a recorded M0 blocker plus the user's
-  decision. (Constitution II; design §5.1, §7.3)
+- **C-02 — Shell:** NSH pure Rust, `nsh-* =0.7.2` (upgraded from `=0.5.1` under Constitution
+  1.4.0 on 2026-11-28 after root-causing M2 `S0-NSH070` as Window Model v2; `default-features =
+  false`, still zero QuickJS until L2). No NSH↔GPUI embedding and no Tauri. The only fallback
+  is a whole-UI-layer GPUI Kit swap after a recorded M0 blocker plus the user's decision.
+  (Constitution II; design §5.1, §7.3)
 - **C-03 — Core crates are UI-free:** `omo-engine`, `omo-protocol`, `omo-worker`, and
   `omo-project` have no `nsh-*`, `gpui*`, or `tauri*` dependencies, enforced in CI. The
   `omo-app` release build does not link DuckDB. (Constitution I)
@@ -201,9 +233,8 @@ Status legend (lifecycle): **undecided** · **needs-info** · **planned** ·
   export, and reports consume.
 - **C-11 — Evidence before claims:** no PASS without a recorded measurement.
   (Constitution VI)
-- **C-12 — Toolchain:** the pinned crates' MSRV must be met. `nsh-* 0.5.1` declares
-  `rust-version 1.97`. As of 2026-11-16, `lizhan-spark` has rustc 1.96.0 installed, and rustup
-  reports stable 1.100.0 available. Nothing has been installed.
+- **C-12 — Toolchain:** the pinned crates' MSRV must be met. `nsh-* 0.7.2` declares
+  `rust-version 1.97`; `rust-toolchain.toml` is pinned to `1.100.0`.
 
 ## Planned Specs
 
@@ -296,39 +327,104 @@ Status legend (lifecycle): **undecided** · **needs-info** · **planned** ·
 - **Depends on:** 002; `ensure_spatial` behaviour from the 001 R4 spike.
 - **Spec dir:** specs/003-m2-regional-tile-map/ (draft 2026-11-25)
 
-### 004 — L1 Declarative Reports  [status: needs-info]
+### 004 — Open-Meteo S3 ERA5 Archive Adapter, Materialized Cache & Spatial Aggregation  [status: specced]
 
-- **Description:** A versioned `ReportSpec` (`omo-report/1`), an allow-listed Rust component
-  renderer, frozen snapshots, an isolated report worker.
-- **Outcome:** Reports render from snapshots only and pass the isolation pre-check. (Design
-  §6.3, §7.2)
-- **Scope (in):** design §6.3.
-- **Scope (out):** TSX/QuickJS.
-- **Depends on:** 002; the L1 isolation pre-check passing.
-- **Notes:** OQ-8a (spec format), 8b (agent integration), and 8c (snapshot-only vs new reads)
-  are open. Can run in parallel with 003.
+- **Description:** Thin Open-Meteo S3 ERA5 (`copernicus_era5`, `copernicus_era5_land`,
+  `copernicus_era5_ocean`) catalog & SQL routing over pinned `duckomo v0.4.0` (strict `read_om_series` for compatible grid chunk names, direct `read_om` for annual and
+  unpadded grid objects, and `read_om_regions` for nearest-station reads), budgeted
+  remote reads with existing 3-level cancellation, a local materialized Parquet cache with
+  content hashes and atomic provenance sidecars, and DuckDB `spatial` polygon aggregation
+  (provinces / watersheds) plus multi-event anomaly & sign-consistency (`k/N`) statistics.
+- **Outcome:** Multi-decade historical ERA5 climate-impact datasets (e.g., 1957–2026 seasonal
+  anomalies, province/basin aggregations, and sign-consistency counts paired with external
+  climate index tables such as Niño 3.4) can be materialized once under strict read budgets and
+  queried locally in milliseconds with full provenance, feeding directly into the Notebook layer.
+- **Scope (in):** Open-Meteo S3 ERA5 catalog entries & thin adapter over `duckomo v0.4.0`;
+  remote scan byte/request/time budgets; local Parquet materialization & atomic sidecar
+  provenance; local vector polygon ingestion (GeoJSON / GeoParquet) & DuckDB `spatial`
+  grid-to-polygon aggregation and consistency operators; headless CLI/worker APIs.
+- **Scope (out):** Modifying `duckomo` (Principle VII); building a standalone OM format engine
+  in OmO; Notebook document/MCP UX (005); L1/L2 report views (006/007); Icechunk (008).
+- **Depends on:** 001, 002, 003 (reuses `duckomo v0.4.0`, `ensure_spatial`, worker supervision,
+  and atomic export/sidecar contracts).
+- **Spec dir:** specs/004-era5-archive-cache-spatial/ (draft 2026-11-27)
 
-### 005 — M3 Dynamical Icechunk Source  [status: needs-info]
+### 005 — Interactive Data Notebook Core & External Agent Bridge (CLI / MCP)  [status: planned]
+
+- **Description:** Directory-based versioned Notebook document (`.omonb/` in `omo-project`:
+  query cells, frozen Parquet snapshots, interactive params, markdown cells, and unified view
+  cells), an isolated read-only **Report Worker** passing all Constitution Principle V
+  isolation tests (`enable_external_access = false`, restricted `SELECT`-only SQL, zero
+  network/file/extension escapes), an external Agent control surface (`omo-nb` CLI + MCP Server
+  for Pi / Codex / Claude to query data under budgets, edit cells, materialize snapshots, and
+  validate specs), and live hot-reload in `omo-app` honoring `received` → `saved` state
+  boundaries with human data inspection & CSV/Parquet export on every cell.
+- **Outcome:** External Agents can inspect data, author/update a Notebook, materialize frozen
+  snapshots, and push live preview updates into `omo-app`; humans can review diffs, confirm
+  save, inspect underlying SQL/tables, and export provenance-backed data.
+- **Scope (in):** Notebook schema (`omo-notebook/1`), isolated Report Worker & pre-check
+  isolation suite (design §6.3, §7.2), `omo-nb` CLI & MCP Server, `omo-app` Notebook host
+  reload & data inspection/export UX.
+- **Scope (out):** Rich L1 scientific chart/map components (006); TSX/QuickJS `AppView` (007);
+  in-app LLM chat runtime (external Agent first per OQ-8b).
+- **Depends on:** 004; the L1 isolation pre-check passing.
+
+### 006 — L1 Declarative Interactive Science Views  [status: planned]
+
+- **Description:** Pure-Rust, allow-listed interactive `ViewCell` components rendered in
+  `omo-app` from frozen Notebook snapshots via the isolated Report Worker: interactive
+  `ParamBar` (sample/year selectors, sign-consistency threshold sliders, season/variable
+  switches), upgraded `GeoMap` (gridded anomaly fill + significance stippling overlay +
+  province/basin choropleth polygons + synchronized small-multiples grids + click drill-down),
+  `MultiSeriesPlot` (multi-event comparison trajectories with highlight & reference thresholds),
+  `MatrixHeatmap`, `MetricCard`, `Callout`, `DataTable`, and atomic Notebook report export
+  (static archive + data bundle + provenance).
+- **Outcome:** 80%+ of quantitative meteorological/energy research reports (on par with
+  *El Niño & Impact Statistics*) render interactively in pure Rust with zero QuickJS linkage,
+  sub-second parameter re-slicing over local snapshots, and one-click underlying data export.
+- **Scope (in):** design §6.3 extended to Notebook interactive science components; reuses M1
+  plot/table and M2 tile/vector map engines.
+- **Scope (out):** TSX/QuickJS generative UI (007).
+- **Depends on:** 003, 005.
+
+### 007 — L2 Generative NSH TSX Views (`AppView` Sandbox) & El Niño Benchmark  [status: planned]
+
+- **Description:** Unlocks `kind: "nsh_tsx"` inside Notebook `ViewCell`s so external Agents can
+  author custom interactive native views (e.g., schematic circulation diagrams, custom linked
+  exploration panels) compiled, headlessly tested (`nsh check` / `nsh test`), locally signed as
+  `.nshpkg`, and mounted in `omo-app` via NSH `AppView` under tightened capabilities (no network,
+  no filesystem, no process, bounded JS heap/call timeout/node count) exposing only a read-only
+  `omo.*` host API (`omo.dataset`, `omo.params`, `omo.select`, `omo.theme`). Includes a
+  mandatory pre-gate Spike resolving the `S0-NSH070` Spark X11 window-mapping regression (e.g.,
+  evaluating `nsh-* =0.7.1+`) and ratifying the Constitution II/V amendment permitting QuickJS
+  solely for sandboxed L2 `AppView`. Closes with an end-to-end external-Agent benchmark
+  generating a full interactive *El Niño & Impact Statistics* Notebook from Open-Meteo S3 ERA5.
+- **Outcome:** External Agents can combine L1 declarative views and L2 generative NSH TSX views
+  in one interactive Notebook with strict sandbox/crash isolation and full data provenance.
+- **Scope (in):** design §6.4; NSH `0.7.x` X11 + `AppView` pre-spike; `omo-nb view`
+  build/test/sign loop; read-only `#[native_module]` host bridge; end-to-end El Niño benchmark.
+- **Scope (out):** Untrusted third-party unsigned packages; native `.so`/`.dylib` plugins inside
+  `.nshpkg`; network/filesystem capabilities inside TSX views.
+- **Depends on:** 006; NSH `0.7.x` X11 & L2 `AppView` pre-spike; OQ-8d decision; Constitution
+  II/V amendment.
+- **Notes:** QuickJS is first allowed here (C-02, Constitution II/V). Whether `AppView` runs in
+  a separate process remains tracked under OQ-8d / R14.
+
+### 008 — M3 Dynamical Icechunk Source  [status: needs-info]
 
 - **Description:** A `Source` abstraction (`OmSource`, `IcechunkSource`), STAC discovery, the
-  same `station_series` output, and the Icechunk snapshot id in the sidecar.
-- **Outcome:** Icechunk-backed series flow through unchanged UI, export, and reports. (Design
-  §7.6)
+  same `station_series` / Notebook snapshot output, and the Icechunk snapshot id in the sidecar.
+- **Outcome:** Icechunk-backed series and grids flow through unchanged UI, Notebook, export,
+  and reports. (Design §7.6)
 - **Scope (in):** design §7.6.
-- **Depends on:** 002 (a STAC/reader spike may run in parallel after 002).
-- **Notes:** reader placement is OQ-7.
+- **Depends on:** 002 (a STAC/reader spike may run in parallel at any point after 002).
+- **Notes:** Previously numbered 005; renumbered to 008 on 2026-11-27 because Open-Meteo S3
+  ERA5 (`004`) fulfills the immediate historical reanalysis requirement without waiting on
+  Icechunk reader placement (OQ-7).
 
-### 006 — L2 Signed TSX Report Packages  [status: undecided]
-
-- **Description:** `.nshpkg` reports in `AppView`, verification against omobench signing
-  roots, revocation/rollback checks, tightened capabilities, read-only `omo.*` host API.
-- **Outcome:** _to be defined_. It depends on the L2 pre-spike and OQ-8d.
-- **Scope (in):** design §6.4.
-- **Depends on:** 004; the L2 pre-spike.
-- **Notes:** QuickJS is first allowed here (C-02, Constitution II/V). Whether AppView runs in
-  a separate process is still open (R14).
-
-Sequence (design §7): 001 → 002 → (003 ∥ 004 ∥ 005-spike) → 005 → 006.
+Sequence (updated 2026-11-27): 001 → 002 → 003 → 004 → 005 → 006 → 007 (with an early NSH
+`0.7.1`/X11 + `AppView` pre-spike runnable in parallel with 004–006, and 008 Icechunk runnable
+in parallel once OQ-7 is decided).
 
 ## Open Questions
 
@@ -339,8 +435,12 @@ From design §10. OQ-8e has been resolved for M0 with the user's approval; the o
 - **OQ-2** Whether to later factor Duckling `connector` DuckDB/Studio code into a shared crate.
   That would require changing Duckling, which is not authorised.
 - **OQ-3** Whether to file duckomo upstream requests (series regions/nearest, a version
-  function, error taxonomy), and whether to tell duckomo that `docs/community-extensions.md`
-  is stale.
+  function, error taxonomy, **`read_om_series` hybrid `year_YYYY.om` + `chunk_N.om` historical
+  archive routing**, and **default registration of `copernicus_era5*` in `SERIES_MODELS`**),
+  and whether to tell duckomo that `docs/community-extensions.md` is stale. *(2026-11-27 note:
+  `read_om_series` in `duckomo v0.4.0` generates `chunk_0904.om`, while the Open-Meteo key is
+  `chunk_904.om`. Unpadded-name support joins hybrid routing on the upstream request list. OmO
+  uses direct reads on the affected objects. See `specs/004-era5-archive-cache-spatial/research.md`.)*
 - ~~**OQ-4** If the signed channel passes M0, does it become the default with unsigned fully
   off? Who updates the lock on the next duckomo bump?~~ **Resolved (2026-11-23, user):**
   `community-signed` is preferred; `github-release-unsigned` remains allowed by explicit
@@ -359,11 +459,23 @@ From design §10. OQ-8e has been resolved for M0 with the user's approval; the o
   horizon 0–7 days. The exact OM identifiers will be determined during 002 research.
 - **OQ-7** Where the M3 Icechunk reader lives: an omobench crate, a standalone DuckDB
   extension, or duckomo.
-- **OQ-8** Report form and permissions:
-  - **8a** custom `ReportSpec` vs an existing protocol (A2UI / OpenUI / json-render);
-  - **8b** agent integration (file import / in-app LLM / MCP);
-  - **8c** snapshot-only vs budgeted new reads;
-  - **8d** L2 signing root (local-only vs team) and AppView process isolation;
+- **OQ-8** Report / Notebook form and permissions:
+  - ~~**8a** custom `ReportSpec` vs an existing protocol (A2UI / OpenUI / json-render);~~
+    **Resolved (2026-11-27, user):** Directory-based interactive Data Notebook (`omo-notebook/1`)
+    with unified `ViewCell`s supporting both versioned declarative L1 specs (`005`/`006`) and
+    Agent-authored NSH TSX `AppView` views (`007`).
+  - ~~**8b** agent integration (file import / in-app LLM / MCP);~~
+    **Resolved (2026-11-27, user):** External Agent first via headless `omo-nb` CLI + MCP Server
+    (Pi / Codex / Claude query data, edit Notebook cells, materialize snapshots, and validate;
+    `omo-app` hot-reloads into `received` state for human inspection/confirmation).
+  - ~~**8c** snapshot-only vs budgeted new reads;~~
+    **Resolved (2026-11-27, user):** Two-tier execution boundary — budgeted remote S3 reads
+    (e.g. Open-Meteo S3 ERA5) run in the supervised acquisition/materialization worker to
+    produce local hash-verified Parquet snapshots (`004`), while interactive Notebook view
+    rendering and parameter re-slicing read strictly from frozen local snapshots via the
+    isolated Report Worker (`005`).
+  - **8d** L2 signing root (local-only vs team) and AppView process isolation (deferred to `007`
+    pre-spike);
   - ~~**8e** M0 NSH thresholds (N2/N3 numbers, N6 IME coverage) and which failures trigger the
     §7.3 fallback.~~ **Resolved for M0 (2026-11-16):** The user approved the D8 blocking
     examples: spark build failure, an unusable N6 GTK IME path without a viable fix, or an
@@ -410,4 +522,4 @@ Historical blockers found while writing this roadmap (2026-11-16, read-only chec
 
 ---
 
-**Version**: 1.0.9 | **Ratified**: 2026-11-16 | **Last Amended**: 2026-11-27
+**Version**: 1.1.0 | **Ratified**: 2026-11-16 | **Last Amended**: 2026-11-27

@@ -93,11 +93,19 @@ fn send_preview(engine: &EngineHandle, preview: &PendingPreview) -> Result<(), S
 }
 
 pub fn root() -> Root {
-    Root::of::<Workspace>()
+    Root::of::<AppShell>()
 }
 
 #[component]
-fn Workspace() -> impl IntoElement {
+fn AppShell() -> impl IntoElement {
+    nsh_core::element::desktop::window()
+        .id("main")
+        .title("Omobench Studio")
+        .default_size(size(px(1440.0), px(960.0)))
+        .content(workspace_content)
+}
+
+fn workspace_content() -> impl IntoElement {
     let sql = signal(std::env::var(INITIAL_SQL_ENV).unwrap_or_else(|_| String::from(INITIAL_SQL)));
     let revision = signal(0u64);
     let request_count = signal(0u64);
