@@ -22,7 +22,20 @@ Result: `passed`.
 - Auxiliary registration staged the checked-in event CSV as 7 rows with SHA-256 `336d32440211899ca00d96e5ee288c863f6f8311cac5114d3b7f8e75c87600cf`.
 - Event composite: 50 rows from the checked-in event CSV; inspection verified parent and auxiliary lineage.
 
-The runner prints `skipped(network)` separately from `passed` and `failed`, uses a temporary data directory, verifies archive parent/boundary and composite parent/auxiliary lineage, and is wired into CI for Linux x86_64, Linux arm64, and macOS arm64. The final GitHub-hosted matrix results for the current code candidate are recorded below; no V8 smoke platform was skipped for a source-network outage. Linux arm64 passed on `lizhan-spark`, including after the in-flight deadline-interrupt fix. The bounded seam materialization reported 9,567 ms for 58,514 file-interface bytes over two objects in the latest candidate rerun using the same debug worker profile as CI. Intel Mac remains build-only.
+The runner prints `skipped(network)` separately from `passed` and `failed`, uses a temporary data directory, and verifies archive parent/boundary and composite parent/auxiliary lineage. Linux arm64 also passed locally on `lizhan-spark`, including after the in-flight deadline-interrupt fix. The bounded local seam materialization reported 9,567 ms for 58,514 file-interface bytes over two objects using the same debug worker profile as CI.
+
+## Hosted workflow run — 2026-12-13
+
+GitHub Actions [run 49078724404](https://github.com/chorust/OmO/actions/runs/49078724404) was triggered by `push` on candidate revision `c3fbdf311041bc74aa58e5ec34965dbdd6589785` (`feature/004-era5-archive-cache-spatial-ci`) and concluded `success`.
+
+| Runner | V8 / build result | Job duration | Hosted seam |
+|---|---|---:|---:|
+| Linux x86_64 (`linux_amd64`) | V8 passed | 14m02s | 4,819 ms; 58,514 file-interface bytes |
+| Linux arm64 (`linux_arm64`) | V8 passed | 27m53s | 7,593 ms; 62,760 file-interface bytes |
+| macOS arm64 (`osx_arm64`) | V8 passed | 20m47s | 4,856 ms; 60,637 file-interface bytes |
+| Intel Mac (`x86_64-apple-darwin`) | build-only passed | 22m56s | Smoke intentionally not run |
+
+All three V8 JSON reports ended with `status: passed`; each reported 441 seam rows, zero grid/station/chunk/DJF/wind direct-reader mismatches, 325 seasonal rows, zero remote bytes on offline reuse, SST coverage rejection before remote reads, 52 spatial aggregate rows, 50 composite rows and valid lineage. M1 and M2 smoke steps also passed on all three smoke platforms. Intel Mac built and tested the workspace but remained build-only for Duckomo smoke, as configured. No hosted gate was skipped for source-network outage.
 
 ## Hosted workflow run — 2026-12-13 (final code candidate)
 

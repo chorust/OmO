@@ -30,6 +30,6 @@ Artifact lock: `artifacts/duckomo.lock.json` (worktree diff empty)
 
 An isolated Feature 004 candidate tree based on workspace revision `2fdacaeb5473fcfdfd76b1de92dbaf6bc2cf9e77` contains the feature changes without the separate NSH/UI/Specify edits or their lockfile updates. Under the original locked dependency set, it passed `cargo +1.100.0 test --workspace --locked`, `cargo +1.100.0 build --workspace --locked`, `cargo +1.100.0 check --workspace --all-targets --locked`, the worker fault-injection check, release worker/app builds, both dependency-boundary checks and Python syntax compilation. The isolated candidate's V8 debug-worker smoke also passed, including live seam parity, offline reuse, spatial aggregation and composite lineage.
 
-## Outstanding gate
+## Hosted CI matrix — 2026-12-13
 
-Hosted Linux x86_64 and macOS arm64 Feature 004 CI results are still pending. The workflow matrix includes Linux x86_64, Linux arm64 and macOS arm64; Intel macOS remains build-only. See `docs/004/acceptance.md` for the full gate mapping.
+[GitHub Actions run 49078724404](https://github.com/chorust/OmO/actions/runs/49078724404) passed on candidate revision `c3fbdf311041bc74aa58e5ec34965dbdd6589785`. Linux x86_64, Linux arm64 and macOS arm64 completed the locked workspace build and tests, dependency boundary checks, Duckomo bootstrap, M1/M2 smoke and Feature 004 V8 smoke. Intel Mac completed the locked workspace build and tests; Duckomo smoke remained build-only as configured. Job durations were 14m02s, 27m53s, 20m47s and 22m56s respectively. The V8 reports and platform seam metrics are recorded in [CI smoke evidence](ci-era5-smoke.md).

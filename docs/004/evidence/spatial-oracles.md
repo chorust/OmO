@@ -10,9 +10,7 @@ After installing `scripts/requirements-oracle.txt` in a temporary virtual enviro
 
 The integration also round-trips the fixture boundary through GeoParquet, checks the 4-feature province-shaped polygon/basin multipolygon fixture, checks `ST_Covers` for cells on polygon boundaries and deterministic nearest-centroid tie resolution, and validates strict-empty and invalid geometry reject/make-valid behavior.
 
-## DuckDB debug allocator finding and mitigation
-
-A direct DuckDB C API query with `ST_Covers` as a join predicate reproduces the 1.2.0 debug allocator assertion without OmO's connection wrapper or any file-backed geometry:
+The original debug integration exposed an allocator assertion in locked DuckDB 1.2.0: `allocation_count >= size` at `src/common/allocator/allocator.cpp:279` (`AllocatorDebugInfo::FreeData`). GDB traced the assertion through `AllocatedData::Reset` → `ArenaChunk` / `ArenaAllocator` → `PhysicalPlan` / `PreparedStatementData` → DuckDB `duckdb_destroy_prepare` → Rust `RawStatement::drop`. A direct DuckDB C API repro then isolated the failing query shape: `ST_Covers` in a join predicate. The SQL below aborts in a debug build; a scalar projection and a materialized boolean projection followed by filtering pass:
 
 ```sql
 SELECT p.feature_id
@@ -21,7 +19,9 @@ JOIN (VALUES (0.0::DOUBLE,0.0::DOUBLE)) c(lat,lon)
   ON ST_Covers(p.geom, ST_Point(c.lon,c.lat));
 ```
 
-`duckdb_query` aborts with `allocation_count >= size` in `src/common/allocator/allocator.cpp:279`; a scalar `ST_Covers` projection and a materialized projection followed by filtering its boolean result pass. The polygon operator now precomputes inclusive geometry bounds, joins candidate cells on numeric ranges, projects `ST_Covers` into a temporary boolean column, and filters that materialized flag. The edge/fallback test uses a triangle whose bounding box contains all three source cells while only one boundary cell is covered, so it exercises false candidates as well as `ST_Covers` boundary inclusion. It also forces a repeat refresh on the same connection and request key. Scratch tables from the same key are cleared before use, and the coverage-candidate table is cleaned after successful or failed projection/filtering. The exact debug and release integrations, the full locked workspace suite, and both independent Shapely/NumPy oracles pass. This avoids the failing join-predicate plan in the production path; it does not repair DuckDB's generic join-predicate issue. No upstream issue has been filed. Hosted run [49090107247](https://github.com/chorust/OmO/actions/runs/49090107247) passed all four matrix legs on predecessor revision `5765629219c68cf84eb7a3953fe3a41a9523de8f`; hosted run [49093333459](https://github.com/chorust/OmO/actions/runs/49093333459) passed all four matrix legs on revision `18e49705c05c7ca9dd070462829ae9fa244b5f69`, including V8 on Linux x86_64, Linux arm64 and macOS arm64, with Intel Mac build-only.
+The production operator avoids that plan shape. It precomputes inclusive geometry bounds, joins candidate cells on numeric longitude/latitude ranges, projects exact `ST_Covers` results into a temporary boolean column, then filters that stored column. The edge/fallback test uses a triangle whose bounding box contains all three source cells while only the `(0,0)` boundary cell is covered; the other two cells are false candidates inside the box. It also forces a repeat refresh on the same connection and request key. Scratch tables for the same key are cleared before use, and the coverage-candidate table is cleaned after successful or failed projection/filtering. The exact debug and release integration, full locked workspace suite, and both independent Shapely/NumPy oracles pass.
+
+The direct DuckDB C API join-predicate issue remains in the dependency; this implementation avoids it on the production path. No upstream issue has been filed. Hosted CI run [49090107247](https://github.com/chorust/OmO/actions/runs/49090107247) passed all four matrix legs on predecessor revision `5765629219c68cf84eb7a3953fe3a41a9523de8f`; run [49093333459](https://github.com/chorust/OmO/actions/runs/49093333459) passed all four matrix legs on revision `18e49705c05c7ca9dd070462829ae9fa244b5f69`, including V8 on Linux x86_64, Linux arm64 and macOS arm64, with Intel Mac build-only.
 
 ## Composite fixed and rolling baselines
 
