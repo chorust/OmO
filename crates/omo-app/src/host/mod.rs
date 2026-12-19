@@ -1,3 +1,4 @@
+pub mod block_reader;
 pub mod cancel;
 pub mod export_scan;
 pub mod fixture_result;

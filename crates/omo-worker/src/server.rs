@@ -122,6 +122,22 @@ pub trait WorkerBackend: Send + 'static {
     fn map_layer_probe(&mut self, _body: &Value) -> Result<Value, BackendError> {
         Err("map_layer_probe is unavailable".into())
     }
+    /// 009 `source_register`: validate and register a declarative `DataSourceSpec`.
+    fn source_register(&mut self, _body: &Value) -> Result<Value, BackendError> {
+        Err("source_register is unavailable".into())
+    }
+    /// 009 `block_acquire`: publish scalar or raw tile blocks into the generation arena.
+    fn block_acquire(&mut self, _body: &Value) -> Result<Value, BackendError> {
+        Err("block_acquire is unavailable".into())
+    }
+    /// 009 `source_export_arrow`: decode a source ROI into an Arrow IPC `ResultRef`.
+    fn source_export_arrow(&mut self, _body: &Value) -> Result<Value, BackendError> {
+        Err("source_export_arrow is unavailable".into())
+    }
+    /// 009 `compute_validate`: statically validate a `ComputeGraph` against registered sources.
+    fn compute_validate(&mut self, _body: &Value) -> Result<Value, BackendError> {
+        Err("compute_validate is unavailable".into())
+    }
     fn archive_plan(&mut self, _body: &Value) -> Result<Value, BackendError> {
         Err("archive_plan is unavailable".into())
     }
@@ -350,6 +366,10 @@ where
                     if request.kind == "export" || is_feature_004_request(&request.kind) {
                         object.insert("request_id".into(), json!(request.request_id));
                     }
+                    if is_feature_009_request(&request.kind) {
+                        // 009 result bodies echo the envelope `request_id` (contract §1).
+                        object.insert("request_id".into(), json!(request.request_id));
+                    }
                 }
                 let tx = done_tx.clone();
                 let task_kind = request.kind.clone();
@@ -382,6 +402,10 @@ where
                         "map_render_tiles" => engine.map_render_tiles(&body),
                         "map_inspect" => engine.map_inspect(&body),
                         "map_layer_probe" => engine.map_layer_probe(&body),
+                        "source_register" => engine.source_register(&body),
+                        "block_acquire" => engine.block_acquire(&body),
+                        "source_export_arrow" => engine.source_export_arrow(&body),
+                        "compute_validate" => engine.compute_validate(&body),
                         "archive_plan" => engine.archive_plan(&body),
                         "archive_materialize" => engine.archive_materialize(&body),
                         k if is_snapshot_request(k) => engine.snapshot_operation(&task_kind, &body),
@@ -500,6 +524,14 @@ fn is_feature_004_request(kind: &str) -> bool {
         || is_spatial_request(kind)
 }
 
+/// Feature 009 unified data-source requests (`specs/009-unified-tile-source-wgsl-map/contracts/worker-protocol-009.md`).
+fn is_feature_009_request(kind: &str) -> bool {
+    matches!(
+        kind,
+        "source_register" | "block_acquire" | "source_export_arrow" | "compute_validate"
+    )
+}
+
 /// Requests whose backend payloads are sent directly as `result` bodies with `request_id`.
 fn is_plain_result_request(kind: &str) -> bool {
     matches!(
@@ -507,6 +539,7 @@ fn is_plain_result_request(kind: &str) -> bool {
         "catalog_check" | "resolve_run" | "series" | "sql_session"
     ) || is_map_request(kind)
         || is_feature_004_request(kind)
+        || is_feature_009_request(kind)
 }
 
 /// Requests that occupy the single worker task slot.
@@ -816,6 +849,28 @@ mod tests {
                 Err("spatial extension missing".into())
             }
         }
+    }
+
+    #[test]
+    fn feature_009_requests_are_plain_results_and_task_requests() {
+        for kind in [
+            "source_register",
+            "block_acquire",
+            "source_export_arrow",
+            "compute_validate",
+        ] {
+            assert!(super::is_feature_009_request(kind), "{kind}");
+            assert!(super::is_plain_result_request(kind), "{kind}");
+            assert!(super::is_task_request(kind), "{kind}");
+        }
+        assert!(!super::is_feature_009_request("not_a_request"));
+    }
+
+    #[test]
+    fn feature_009_invalid_arguments_are_structured_failures() {
+        let fail = FailKind::InvalidArgument("invalid source".into());
+        let body = omo_protocol::messages::failed_body(9, &fail, "invalid source");
+        assert_eq!(parse_fail_kind(&body), Some(fail));
     }
 
     fn encode(env: Envelope<Value>) -> Vec<u8> {

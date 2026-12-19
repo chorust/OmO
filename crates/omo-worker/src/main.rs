@@ -121,10 +121,140 @@ fn snapshot_query_backend_error(
     }
 }
 
+fn tile_coords_for_bbox(
+    bbox: &omo_protocol::map::MapBbox,
+    zoom: u8,
+) -> Result<Vec<omo_protocol::map::TileCoord>, BackendError> {
+    use omo_protocol::{map::TileCoord, mercator};
+    if zoom > 22
+        || !bbox.lat_min.is_finite()
+        || !bbox.lat_max.is_finite()
+        || bbox.lat_min >= bbox.lat_max
+        || bbox.lat_min < -90.0
+        || bbox.lat_max > 90.0
+        || bbox.lon_spans.is_empty()
+        || bbox.lon_spans.iter().any(|span| {
+            !span[0].is_finite()
+                || !span[1].is_finite()
+                || span[0] < -180.0
+                || span[1] > 180.0
+                || span[0] >= span[1]
+        })
+    {
+        return Err(BackendError::typed(
+            FailKind::InvalidArgument("invalid source export ROI or zoom".into()),
+            "invalid source export ROI or zoom",
+        ));
+    }
+    let n = 1u32 << zoom;
+    let tile_size = f64::from(omo_protocol::map::MAP_TILE_SIZE);
+    let (_, top_px) = mercator::lonlat_to_world_px(zoom, 0.0, bbox.lat_max);
+    let (_, bottom_px) = mercator::lonlat_to_world_px(zoom, 0.0, bbox.lat_min);
+    let y0 = ((top_px / tile_size).floor() as i64).clamp(0, i64::from(n - 1)) as u32;
+    let y1 = (((bottom_px / tile_size).ceil() as i64) - 1).clamp(0, i64::from(n - 1)) as u32;
+    let mut tiles = Vec::new();
+    for span in &bbox.lon_spans {
+        let (left_px, _) = mercator::lonlat_to_world_px(zoom, span[0], 0.0);
+        let (right_px, _) = mercator::lonlat_to_world_px(zoom, span[1], 0.0);
+        let x0 = ((left_px / tile_size).floor() as i64).clamp(0, i64::from(n - 1)) as u32;
+        let x1 = (((right_px / tile_size).ceil() as i64) - 1).clamp(0, i64::from(n - 1)) as u32;
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                tiles.push(TileCoord { z: zoom, x, y });
+                if tiles.len() > 8192 {
+                    return Err(BackendError::typed(
+                        FailKind::BudgetExceeded("source export ROI spans too many tiles".into()),
+                        "source export ROI spans too many tiles",
+                    ));
+                }
+            }
+        }
+    }
+    Ok(tiles)
+}
+
+fn regular_grid_from_points(
+    points: Vec<(f64, f64, f32)>,
+) -> Result<omo_engine::map::raster::RegularGrid, BackendError> {
+    if points.len() < 4 {
+        return Err(BackendError::typed(
+            FailKind::InvalidArgument("snapshot grid slice has too few coordinate points".into()),
+            "snapshot grid slice has too few coordinate points",
+        ));
+    }
+    let mut lats = points.iter().map(|(_, lat, _)| *lat).collect::<Vec<_>>();
+    let mut lons = points.iter().map(|(lon, _, _)| *lon).collect::<Vec<_>>();
+    lats.sort_by(f64::total_cmp);
+    lons.sort_by(f64::total_cmp);
+    lats.dedup_by(|left, right| left.to_bits() == right.to_bits());
+    lons.dedup_by(|left, right| left.to_bits() == right.to_bits());
+    if lats.len() < 2 || lons.len() < 2 {
+        return Err(BackendError::typed(
+            FailKind::InvalidArgument("snapshot grid slice is not a 2D grid".into()),
+            "snapshot grid slice is not a 2D grid",
+        ));
+    }
+    lats.reverse();
+    let lat_top = lats[0];
+    let lon_west = lons[0];
+    let dlat = (lat_top - lats[1]).abs();
+    let dlon = lons[1] - lon_west;
+    if !dlat.is_finite() || !dlon.is_finite() || dlat <= 0.0 || dlon <= 0.0 {
+        return Err(BackendError::typed(
+            FailKind::InvalidArgument("snapshot grid coordinate spacing is invalid".into()),
+            "snapshot grid coordinate spacing is invalid",
+        ));
+    }
+    let mut values = vec![f32::NAN; lats.len() * lons.len()];
+    for (lon, lat, value) in points {
+        let x = ((lon - lon_west) / dlon).round();
+        let y = ((lat_top - lat) / dlat).round();
+        if x < 0.0 || y < 0.0 || x >= lons.len() as f64 || y >= lats.len() as f64 {
+            continue;
+        }
+        let expected_lon = lon_west + x * dlon;
+        let expected_lat = lat_top - y * dlat;
+        if (expected_lon - lon).abs() > dlon * 1e-4 || (expected_lat - lat).abs() > dlat * 1e-4 {
+            return Err(BackendError::typed(
+                FailKind::InvalidArgument("snapshot grid coordinates are not regular".into()),
+                "snapshot grid coordinates are not regular",
+            ));
+        }
+        values[y as usize * lons.len() + x as usize] = value;
+    }
+    Ok(omo_engine::map::raster::RegularGrid {
+        lat_top,
+        lon_west,
+        dlat,
+        dlon,
+        nx: lons.len(),
+        ny: lats.len(),
+        values,
+    })
+}
+
+fn bbox_contains(bbox: &omo_protocol::map::MapBbox, lon: f64, lat: f64) -> bool {
+    lat >= bbox.lat_min
+        && lat <= bbox.lat_max
+        && bbox
+            .lon_spans
+            .iter()
+            .any(|span| lon >= span[0] && lon <= span[1])
+}
+
 #[derive(Clone)]
 struct QueryInfo {
     sql: String,
     rows: u64,
+}
+
+#[derive(Clone)]
+struct BlockPayload {
+    tile: omo_protocol::map::TileCoord,
+    bytes: Vec<u8>,
+    pixel_format: omo_protocol::data_source::BlockPixelFormat,
+    decoder: omo_protocol::data_source::ValueDecoderSpec,
+    provenance: omo_protocol::map::ValueProvenance,
 }
 
 #[derive(Default)]
@@ -138,6 +268,10 @@ struct EngineBackend {
     series_cancel: std::sync::Arc<omo_engine::series::SeriesCancel>,
     stage_reporter: Option<StageReporter>,
     fields: omo_engine::map::FieldCache,
+    sources: omo_engine::source::SourceRegistry,
+    tile_proxy: Option<omo_worker::proxy::TileProxy>,
+    block_arena: Option<omo_engine::block_arena::BlockArenaWriter>,
+    block_sequence: u64,
     pmtiles: HashMap<String, CachedPmtiles>,
 }
 
@@ -178,6 +312,225 @@ impl EngineBackend {
             },
         );
         Ok(layer)
+    }
+
+    fn publish_block_payloads(
+        &mut self,
+        request_id: u64,
+        source_id: &str,
+        payloads: Vec<BlockPayload>,
+    ) -> Result<Value, BackendError> {
+        use omo_protocol::data_source::{BlockAcquireResult, GridGeometry, NumericBlockRef};
+        const TILE_SIZE: u32 = omo_protocol::map::MAP_TILE_SIZE;
+        let arena = self.block_arena.get_or_insert(
+            omo_engine::block_arena::BlockArenaWriter::new(
+                self.result_root.parent().unwrap_or(&self.result_root),
+                self.generation,
+            )
+            .map_err(|error| BackendError::new(error.to_string()))?,
+        );
+        let mut blocks = Vec::with_capacity(payloads.len());
+        for payload in payloads {
+            self.block_sequence = self.block_sequence.saturating_add(1);
+            let block_id = format!("{source_id}-{}", self.block_sequence);
+            let (transport, content_sha256) = arena
+                .append(&block_id, &payload.bytes)
+                .map_err(|error| BackendError::new(error.to_string()))?;
+            let block = NumericBlockRef {
+                block_id,
+                source_id: source_id.to_owned(),
+                generation: self.generation,
+                provenance: payload.provenance,
+                geometry: GridGeometry::WebMercatorTile {
+                    coord: payload.tile,
+                    width: TILE_SIZE,
+                    height: TILE_SIZE,
+                },
+                pixel_format: payload.pixel_format,
+                decoder: payload.decoder,
+                transport,
+                content_sha256,
+            };
+            if self.sources.get(source_id).is_ok() {
+                self.sources
+                    .store_block(source_id, block.clone())
+                    .map_err(|error| BackendError::new(error.to_string()))?;
+            }
+            blocks.push(block);
+        }
+        serde_json::to_value(BlockAcquireResult {
+            request_id,
+            blocks,
+            cache_hits: 0,
+            cache_misses: 0,
+        })
+        .map_err(|error| BackendError::new(error.to_string()))
+    }
+
+    fn acquire_registered_source(
+        &mut self,
+        request: &omo_protocol::data_source::BlockAcquireRequest,
+        request_id: u64,
+        spec: &omo_protocol::data_source::DataSourceSpec,
+        source_hash: &str,
+        provenance: omo_protocol::map::ValueProvenance,
+    ) -> Result<Value, BackendError> {
+        use omo_protocol::data_source::{BlockPixelFormat, DataSourceSpec, ValueDecoderSpec};
+        let mut payloads = Vec::with_capacity(request.tiles.len());
+        match spec {
+            DataSourceSpec::WebTile { decoder, .. } => {
+                let proxy = self
+                    .tile_proxy
+                    .as_ref()
+                    .ok_or_else(|| BackendError::new("tile proxy is unavailable"))?;
+                for tile in &request.tiles {
+                    let cached = proxy
+                        .fetch(spec, source_hash, tile.z, tile.x, tile.y)
+                        .map_err(|error| {
+                            BackendError::typed(error.kind.clone(), error.to_string())
+                        })?;
+                    self.sources
+                        .store_tile_payload(&request.source_id, *tile, cached.bytes.clone())
+                        .map_err(|error| BackendError::new(error.to_string()))?;
+                    let decoded = image::load_from_memory(&cached.bytes)
+                        .map_err(|_| {
+                            BackendError::typed(
+                                FailKind::InvalidArgument(
+                                    "WebTile image could not be decoded".into(),
+                                ),
+                                "WebTile image could not be decoded",
+                            )
+                        })?
+                        .to_rgba8();
+                    let rgba = if decoded.width() == omo_protocol::map::MAP_TILE_SIZE
+                        && decoded.height() == omo_protocol::map::MAP_TILE_SIZE
+                    {
+                        decoded
+                    } else {
+                        image::imageops::resize(
+                            &decoded,
+                            omo_protocol::map::MAP_TILE_SIZE,
+                            omo_protocol::map::MAP_TILE_SIZE,
+                            image::imageops::FilterType::Triangle,
+                        )
+                    };
+                    payloads.push(BlockPayload {
+                        tile: *tile,
+                        bytes: rgba.into_raw(),
+                        pixel_format: BlockPixelFormat::Rgba8Unorm,
+                        decoder: decoder.clone(),
+                        provenance,
+                    });
+                }
+            }
+            DataSourceSpec::LocalPmtiles { path, decoder } => {
+                let layer = self.open_pmtiles(path).map_err(|_| {
+                    BackendError::typed(
+                        FailKind::InvalidArgument("local PMTiles source is unavailable".into()),
+                        "local PMTiles source is unavailable",
+                    )
+                })?;
+                for tile in &request.tiles {
+                    let bytes = layer
+                        .tile_rgba(tile.z, tile.x, tile.y)
+                        .map_err(|_| {
+                            BackendError::typed(
+                                FailKind::InvalidArgument(
+                                    "local PMTiles tile could not be read".into(),
+                                ),
+                                "local PMTiles tile could not be read",
+                            )
+                        })?
+                        .unwrap_or_else(|| {
+                            vec![0; (omo_protocol::map::MAP_TILE_SIZE.pow(2) * 4) as usize]
+                        });
+                    payloads.push(BlockPayload {
+                        tile: *tile,
+                        bytes,
+                        pixel_format: BlockPixelFormat::Rgba8Unorm,
+                        decoder: decoder.clone(),
+                        provenance,
+                    });
+                }
+            }
+            DataSourceSpec::SnapshotGrid {
+                snapshot_id,
+                variable,
+                slice_selector,
+            } => {
+                use omo_engine::map::raster::{PixelSampler, RegularSampler};
+                let conn = self.conn.as_ref().ok_or("engine is not bootstrapped")?;
+                let data_dir = &self
+                    .bootstrap_config
+                    .as_ref()
+                    .ok_or("bootstrap config is missing")?
+                    .data_dir;
+                let points = omo_engine::source::read_snapshot_grid(
+                    conn,
+                    data_dir,
+                    snapshot_id,
+                    variable,
+                    slice_selector,
+                    1_000_000,
+                )
+                .map_err(|_| {
+                    BackendError::typed(
+                        FailKind::InvalidArgument("snapshot grid could not be read".into()),
+                        "snapshot grid could not be read",
+                    )
+                })?;
+                let grid = regular_grid_from_points(points)?;
+                let sampler = RegularSampler::new(&grid);
+                for tile in &request.tiles {
+                    let mut values =
+                        Vec::with_capacity(omo_protocol::map::MAP_TILE_SIZE.pow(2) as usize);
+                    let mut row = vec![f32::NAN; omo_protocol::map::MAP_TILE_SIZE as usize];
+                    for py in 0..omo_protocol::map::MAP_TILE_SIZE {
+                        sampler.sample_row(
+                            tile.z,
+                            u64::from(tile.y) * u64::from(omo_protocol::map::MAP_TILE_SIZE)
+                                + u64::from(py),
+                            u64::from(tile.x) * u64::from(omo_protocol::map::MAP_TILE_SIZE),
+                            &mut row,
+                        );
+                        values.extend_from_slice(&row);
+                    }
+                    let mut bytes = Vec::with_capacity(values.len() * 4);
+                    for value in values {
+                        bytes.extend_from_slice(&value.to_le_bytes());
+                    }
+                    payloads.push(BlockPayload {
+                        tile: *tile,
+                        bytes,
+                        pixel_format: BlockPixelFormat::R32Float,
+                        decoder: ValueDecoderSpec::IdentityFloat {
+                            dtype: omo_protocol::data_source::ScalarDtype::F32,
+                            scale: 1.0,
+                            offset: 0.0,
+                            no_data: None,
+                        },
+                        provenance,
+                    });
+                }
+            }
+            DataSourceSpec::OmField { .. } => {
+                return Err(BackendError::typed(
+                    FailKind::InvalidArgument(
+                        "OmField block source must be loaded by map_load_field".into(),
+                    ),
+                    "OmField block source must be loaded by map_load_field",
+                ));
+            }
+            _ => {
+                return Err(BackendError::typed(
+                    FailKind::Capability(
+                        "registered source type is not available for block acquisition".into(),
+                    ),
+                    "registered source type is not available for block acquisition",
+                ));
+            }
+        }
+        self.publish_block_payloads(request_id, &request.source_id, payloads)
     }
 
     /// `export` with a `map_export` snapshot: render the composite PNG synchronously from the
@@ -309,6 +662,8 @@ impl EngineBackend {
 impl WorkerBackend for EngineBackend {
     fn set_generation(&mut self, generation: u64) {
         self.generation = generation;
+        self.block_arena = None;
+        self.block_sequence = 0;
     }
 
     fn set_stage_reporter(&mut self, reporter: Option<StageReporter>) {
@@ -320,6 +675,17 @@ impl WorkerBackend for EngineBackend {
             serde_json::from_value(config.clone()).map_err(|e| e.to_string())?;
         self.archive_catalog = Some(load_archive_catalog()?);
         self.result_root = config.data_dir.join("results");
+        let offline = std::env::var("OMO_OFFLINE")
+            .ok()
+            .is_some_and(|value| value == "1" || value.eq_ignore_ascii_case("true"));
+        self.tile_proxy = Some(
+            omo_worker::proxy::TileProxy::open(
+                &config.data_dir,
+                offline,
+                omo_worker::proxy::cache::DEFAULT_MAX_CACHE_BYTES,
+            )
+            .map_err(|error| error.to_string())?,
+        );
         self.bootstrap_config = Some(config.clone());
         let mut conn = open_bootstrapped(config.clone()).map_err(|e| e.to_string())?;
         let recovered = omo_engine::snapshot::recover_snapshot_staging(&config.data_dir)
@@ -888,6 +1254,563 @@ impl WorkerBackend for EngineBackend {
         serde_json::to_value(ResolveRunResult { run }).map_err(|e| e.to_string().into())
     }
 
+    /// `source_register` validates a source specification before storing its worker-local
+    /// descriptor. Credentials are only resolved by the proxy and never echoed in responses.
+    fn source_register(&mut self, body: &Value) -> Result<Value, BackendError> {
+        use omo_protocol::data_source::{
+            DataSourceSpec, SourceRegisterRequest, SourceRegisterResult,
+        };
+        let request: SourceRegisterRequest =
+            serde_json::from_value(body.clone()).map_err(|error| {
+                BackendError::typed(
+                    FailKind::InvalidArgument(error.to_string()),
+                    "invalid source_register request",
+                )
+            })?;
+        request.validate().map_err(|error| {
+            BackendError::typed(
+                FailKind::InvalidArgument(error),
+                "invalid source specification",
+            )
+        })?;
+        match &request.spec {
+            DataSourceSpec::WebTile {
+                auth_profile: Some(profile),
+                ..
+            } => {
+                self.tile_proxy
+                    .as_ref()
+                    .ok_or_else(|| BackendError::new("tile proxy is unavailable"))?
+                    .validate_auth_profile(profile)
+                    .map_err(|error| BackendError::typed(error.kind.clone(), error.to_string()))?;
+            }
+            DataSourceSpec::SnapshotGrid { snapshot_id, .. } => {
+                let data_dir = &self
+                    .bootstrap_config
+                    .as_ref()
+                    .ok_or("bootstrap config is missing")?
+                    .data_dir;
+                let snapshot = omo_engine::snapshot::inspect_snapshot(data_dir, snapshot_id)
+                    .map_err(|_| {
+                        BackendError::typed(
+                            FailKind::SnapshotNotFound(snapshot_id.clone()),
+                            "snapshot source is unavailable",
+                        )
+                    })?;
+                if !matches!(
+                    snapshot.snapshot_kind,
+                    omo_protocol::snapshot::SnapshotKind::ArchiveGridHourly
+                        | omo_protocol::snapshot::SnapshotKind::ArchiveGridRollup
+                ) {
+                    return Err(BackendError::typed(
+                        FailKind::InvalidArgument(
+                            "SnapshotGrid requires a gridded archive snapshot".into(),
+                        ),
+                        "SnapshotGrid requires a gridded archive snapshot",
+                    ));
+                }
+            }
+            DataSourceSpec::LocalPmtiles { path, .. } => {
+                let archive = self.open_pmtiles(path).map_err(|_| {
+                    BackendError::typed(
+                        FailKind::InvalidArgument("local PMTiles source is unavailable".into()),
+                        "local PMTiles source is unavailable",
+                    )
+                })?;
+                if archive.tile_kind() == omo_protocol::map::PmtilesTileKind::VectorMvt {
+                    return Err(BackendError::typed(
+                        FailKind::InvalidArgument(
+                            "vector PMTiles cannot be registered as a numeric source".into(),
+                        ),
+                        "vector PMTiles cannot be registered as a numeric source",
+                    ));
+                }
+            }
+            _ => {}
+        }
+        let descriptor = self
+            .sources
+            .register(request.source_id, request.spec)
+            .map_err(|error| {
+                BackendError::typed(
+                    FailKind::InvalidArgument(error.to_string()),
+                    "source registration failed",
+                )
+            })?;
+        serde_json::to_value(SourceRegisterResult {
+            request_id: body
+                .get("request_id")
+                .and_then(Value::as_u64)
+                .unwrap_or_default(),
+            descriptor,
+        })
+        .map_err(|error| BackendError::new(error.to_string()))
+    }
+
+    fn compute_validate(&mut self, body: &Value) -> Result<Value, BackendError> {
+        let graph_value = body.get("graph").cloned().unwrap_or_else(|| body.clone());
+        let graph: omo_protocol::compute::ComputeGraph = serde_json::from_value(graph_value)
+            .map_err(|error| {
+                BackendError::typed(
+                    FailKind::InvalidArgument(error.to_string()),
+                    "invalid compute graph",
+                )
+            })?;
+        let validation = graph
+            .validate(&self.sources.provenance_map())
+            .map_err(|error| {
+                BackendError::typed(
+                    FailKind::InvalidArgument(error.to_string()),
+                    "compute graph validation failed",
+                )
+            })?;
+        serde_json::to_value(validation).map_err(|error| BackendError::new(error.to_string()))
+    }
+
+    fn source_export_arrow(&mut self, body: &Value) -> Result<Value, BackendError> {
+        use omo_engine::map::raster::PixelSampler;
+        use omo_engine::source::{
+            arrow_export::write_source_export_arrow,
+            decoder::{self, DecoderInput},
+        };
+        use omo_protocol::{
+            data_source::{
+                DataSourceSpec, DecodeStats, SourceExportArrowRequest, SourceExportArrowResult,
+            },
+            map::ValueProvenance,
+        };
+        let request: SourceExportArrowRequest =
+            serde_json::from_value(body.clone()).map_err(|error| {
+                BackendError::typed(
+                    FailKind::InvalidArgument(error.to_string()),
+                    "invalid source_export_arrow request",
+                )
+            })?;
+        if request.max_rows == 0 {
+            return Err(BackendError::typed(
+                FailKind::InvalidArgument("max_rows must be greater than zero".into()),
+                "max_rows must be greater than zero",
+            ));
+        }
+        let (spec, descriptor) = {
+            let source = self.sources.get(&request.source_id).map_err(|error| {
+                BackendError::typed(
+                    FailKind::InvalidArgument(error.to_string()),
+                    "source is not registered",
+                )
+            })?;
+            (source.spec().clone(), source.descriptor().clone())
+        };
+        if descriptor.provenance == ValueProvenance::DisplayOnly {
+            return Err(BackendError::typed(
+                FailKind::InvalidArgument(
+                    "DisplayOnly source cannot be exported as numeric Arrow data".into(),
+                ),
+                "DisplayOnly source cannot be exported as numeric Arrow data",
+            ));
+        }
+        if request.zoom < descriptor.min_zoom || request.zoom > descriptor.max_zoom {
+            return Err(BackendError::typed(
+                FailKind::InvalidArgument(
+                    "source export zoom is outside registered source limits".into(),
+                ),
+                "source export zoom is outside registered source limits",
+            ));
+        }
+        let mut tiles = tile_coords_for_bbox(&request.roi_bbox, request.zoom)?;
+        let max_rows = usize::try_from(request.max_rows.min(500_000)).unwrap_or(500_000);
+        let mut rows = Vec::with_capacity(max_rows.min(65_536));
+        let mut stats = DecodeStats::default();
+        let source_values = if matches!(spec, DataSourceSpec::OmField { .. }) {
+            Some(
+                self.fields
+                    .get(&request.source_id)
+                    .ok_or_else(|| {
+                        BackendError::typed(
+                            FailKind::InvalidArgument(
+                                "OmField must be loaded before export".into(),
+                            ),
+                            "OmField must be loaded before export",
+                        )
+                    })?
+                    .values
+                    .clone(),
+            )
+        } else {
+            None
+        };
+        let sampler = source_values.as_ref().map(|values| values.sampler());
+        if let DataSourceSpec::SnapshotGrid {
+            snapshot_id,
+            variable,
+            slice_selector,
+        } = &spec
+        {
+            let conn = self.conn.as_ref().ok_or("engine is not bootstrapped")?;
+            let data_dir = &self
+                .bootstrap_config
+                .as_ref()
+                .ok_or("bootstrap config is missing")?
+                .data_dir;
+            let points = omo_engine::source::read_snapshot_grid(
+                conn,
+                data_dir,
+                snapshot_id,
+                variable,
+                slice_selector,
+                max_rows as u64 + 1,
+            )
+            .map_err(|_| {
+                BackendError::typed(
+                    FailKind::InvalidArgument("snapshot grid could not be read".into()),
+                    "snapshot grid could not be read",
+                )
+            })?;
+            for (lon, lat, value) in points {
+                if !bbox_contains(&request.roi_bbox, lon, lat) {
+                    continue;
+                }
+                stats.total_px = stats.total_px.saturating_add(1);
+                stats.valid_px = stats.valid_px.saturating_add(u64::from(value.is_finite()));
+                rows.push((lon, lat, value));
+                if rows.len() > max_rows {
+                    break;
+                }
+            }
+            tiles.clear();
+        }
+        for tile in tiles {
+            let rgba = match &spec {
+                DataSourceSpec::WebTile { .. } => {
+                    let cached = self
+                        .tile_proxy
+                        .as_ref()
+                        .ok_or_else(|| BackendError::new("tile proxy is unavailable"))?
+                        .fetch(&spec, &descriptor.source_hash, tile.z, tile.x, tile.y)
+                        .map_err(|error| {
+                            BackendError::typed(error.kind.clone(), error.to_string())
+                        })?;
+                    image::load_from_memory(&cached.bytes)
+                        .map_err(|_| {
+                            BackendError::typed(
+                                FailKind::InvalidArgument(
+                                    "WebTile image could not be decoded".into(),
+                                ),
+                                "WebTile image could not be decoded",
+                            )
+                        })?
+                        .to_rgba8()
+                }
+                DataSourceSpec::LocalPmtiles { path, .. } => {
+                    let layer = self.open_pmtiles(path).map_err(|_| {
+                        BackendError::typed(
+                            FailKind::InvalidArgument("local PMTiles source is unavailable".into()),
+                            "local PMTiles source is unavailable",
+                        )
+                    })?;
+                    let bytes = layer
+                        .tile_rgba(tile.z, tile.x, tile.y)
+                        .map_err(|_| {
+                            BackendError::typed(
+                                FailKind::InvalidArgument(
+                                    "local PMTiles tile could not be read".into(),
+                                ),
+                                "local PMTiles tile could not be read",
+                            )
+                        })?
+                        .unwrap_or_else(|| {
+                            vec![0; (omo_protocol::map::MAP_TILE_SIZE.pow(2) * 4) as usize]
+                        });
+                    image::RgbaImage::from_raw(
+                        omo_protocol::map::MAP_TILE_SIZE,
+                        omo_protocol::map::MAP_TILE_SIZE,
+                        bytes,
+                    )
+                    .ok_or_else(|| BackendError::new("invalid local PMTiles raster dimensions"))?
+                }
+                DataSourceSpec::OmField { .. } => image::RgbaImage::new(0, 0),
+                _ => {
+                    return Err(BackendError::typed(
+                        FailKind::Capability(
+                            "registered source type does not support Arrow export yet".into(),
+                        ),
+                        "registered source type does not support Arrow export yet",
+                    ));
+                }
+            };
+            let rgba = if sampler.is_some()
+                || (rgba.width() == omo_protocol::map::MAP_TILE_SIZE
+                    && rgba.height() == omo_protocol::map::MAP_TILE_SIZE)
+            {
+                rgba
+            } else {
+                image::imageops::resize(
+                    &rgba,
+                    omo_protocol::map::MAP_TILE_SIZE,
+                    omo_protocol::map::MAP_TILE_SIZE,
+                    image::imageops::FilterType::Triangle,
+                )
+            };
+            let decoded_values = if sampler.is_none() {
+                let decoder = match &spec {
+                    DataSourceSpec::WebTile { decoder, .. }
+                    | DataSourceSpec::LocalPmtiles { decoder, .. } => decoder,
+                    _ => unreachable!(),
+                };
+                let pixels = rgba.pixels().map(|p| p.0).collect::<Vec<_>>();
+                let decoded = decoder::decode(
+                    decoder,
+                    DecoderInput::Rgba8(pixels.clone()),
+                    omo_protocol::map::MAP_TILE_SIZE as usize,
+                    omo_protocol::map::MAP_TILE_SIZE as usize,
+                )
+                .map_err(|error| {
+                    BackendError::typed(
+                        FailKind::InvalidArgument(error.to_string()),
+                        "source tile decoder rejected the input",
+                    )
+                })?;
+                Some((pixels, decoded.values))
+            } else {
+                None
+            };
+            for py in 0..omo_protocol::map::MAP_TILE_SIZE {
+                for px in 0..omo_protocol::map::MAP_TILE_SIZE {
+                    let (gx, gy) =
+                        omo_protocol::mercator::tile_pixel_global(tile.z, tile.x, tile.y, px, py);
+                    let (lon, lat) = omo_protocol::mercator::world_px_to_lonlat(
+                        tile.z,
+                        gx as f64 + 0.5,
+                        gy as f64 + 0.5,
+                    );
+                    if !bbox_contains(&request.roi_bbox, lon, lat) {
+                        continue;
+                    }
+                    let index = (py * omo_protocol::map::MAP_TILE_SIZE + px) as usize;
+                    let value = if let Some(sampler) = sampler.as_ref() {
+                        sampler.sample(tile.z, gx, gy)
+                    } else {
+                        decoded_values
+                            .as_ref()
+                            .expect("raster values were decoded")
+                            .1[index]
+                    };
+                    if let Some((pixels, _)) = decoded_values.as_ref() {
+                        if pixels[index][3] == 0 {
+                            stats.alpha_zero_px = stats.alpha_zero_px.saturating_add(1);
+                        }
+                    }
+                    if value.is_finite() {
+                        stats.valid_px = stats.valid_px.saturating_add(1);
+                    } else if decoded_values
+                        .as_ref()
+                        .is_some_and(|(pixels, _)| pixels[index][3] != 0)
+                        && matches!(
+                            &spec,
+                            DataSourceSpec::WebTile {
+                                decoder: omo_protocol::data_source::ValueDecoderSpec::PaletteLut { .. },
+                                ..
+                            } | DataSourceSpec::LocalPmtiles {
+                                decoder: omo_protocol::data_source::ValueDecoderSpec::PaletteLut { .. },
+                                ..
+                            }
+                        )
+                    {
+                        stats.rejected_dist_px = stats.rejected_dist_px.saturating_add(1);
+                    }
+                    stats.total_px = stats.total_px.saturating_add(1);
+                    if rows.len() <= max_rows {
+                        rows.push((lon, lat, value));
+                    }
+                    if rows.len() > max_rows {
+                        break;
+                    }
+                }
+                if rows.len() > max_rows {
+                    break;
+                }
+            }
+            if rows.len() > max_rows {
+                break;
+            }
+        }
+        if matches!(spec, DataSourceSpec::OmField { .. }) {
+            stats.valid_px = rows.iter().filter(|row| row.2.is_finite()).count() as u64;
+            stats.total_px = rows.len() as u64;
+        }
+        let data_dir = &self
+            .bootstrap_config
+            .as_ref()
+            .ok_or("bootstrap config is missing")?
+            .data_dir;
+        let request_id = body
+            .get("request_id")
+            .and_then(Value::as_u64)
+            .unwrap_or_default();
+        let result_ref = write_source_export_arrow(
+            &spec,
+            data_dir,
+            &format!("source-{}-{}", request.source_id, request_id),
+            self.generation,
+            rows,
+            ResultLimits {
+                rows: max_rows as u64,
+                bytes: 512 * 1024 * 1024,
+            },
+        )
+        .map_err(|error| match error {
+            omo_engine::source::arrow_export::SourceArrowExportError::Rejected(kind) => {
+                BackendError::typed(kind, "source export rejected")
+            }
+            other => BackendError::new(other.to_string()),
+        })?;
+        serde_json::to_value(SourceExportArrowResult {
+            request_id,
+            result_ref,
+            provenance: descriptor.provenance,
+            decode_stats: stats,
+        })
+        .map_err(|error| BackendError::new(error.to_string()))
+    }
+
+    /// `block_acquire` publishes source tiles into the generation-scoped OMBA arena.
+    fn block_acquire(&mut self, body: &Value) -> Result<Value, BackendError> {
+        use omo_engine::map::raster::PixelSampler;
+        use omo_protocol::data_source::{
+            BlockAcquireRequest, BlockAcquireResult, BlockPixelFormat, BlockTransportKind,
+            GridGeometry, NumericBlockRef, ScalarDtype, ValueDecoderSpec,
+        };
+        use omo_protocol::map::TileCoord;
+        const TILE_SIZE: u32 = omo_protocol::map::MAP_TILE_SIZE;
+
+        let request: BlockAcquireRequest =
+            serde_json::from_value(body.clone()).map_err(|error| {
+                BackendError::typed(
+                    FailKind::InvalidArgument(error.to_string()),
+                    "invalid block_acquire request",
+                )
+            })?;
+        if request.transport != BlockTransportKind::ArenaSlice {
+            return Err(BackendError::typed(
+                FailKind::Capability("LocalHttp block transport is not enabled".into()),
+                "LocalHttp block transport is not enabled",
+            ));
+        }
+        if request.tiles.iter().any(|tile| {
+            tile.z != request.zoom
+                || tile.z > 22
+                || tile.x >= (1u32 << tile.z)
+                || tile.y >= (1u32 << tile.z)
+        }) {
+            return Err(BackendError::typed(
+                FailKind::InvalidArgument("block_acquire has an invalid tile coordinate".into()),
+                "block_acquire has an invalid tile coordinate",
+            ));
+        }
+        if let Ok(source) = self.sources.get(&request.source_id) {
+            let spec = source.spec().clone();
+            let descriptor = source.descriptor().clone();
+            if !matches!(
+                spec,
+                omo_protocol::data_source::DataSourceSpec::OmField { .. }
+            ) {
+                return self.acquire_registered_source(
+                    &request,
+                    body.get("request_id")
+                        .and_then(Value::as_u64)
+                        .unwrap_or_default(),
+                    &spec,
+                    &descriptor.source_hash,
+                    descriptor.provenance,
+                );
+            }
+        }
+        let Some(field) = self.fields.get(&request.source_id) else {
+            return Err(BackendError::typed(
+                FailKind::InvalidArgument(format!(
+                    "numeric field `{}` is not loaded",
+                    request.source_id
+                )),
+                "numeric field is not loaded",
+            ));
+        };
+        let sampler = field.values.sampler();
+        let mut payloads = Vec::with_capacity(request.tiles.len());
+        for tile in &request.tiles {
+            let mut values = Vec::with_capacity((TILE_SIZE * TILE_SIZE) as usize);
+            for py in 0..TILE_SIZE {
+                for px in 0..TILE_SIZE {
+                    let gx = u64::from(tile.x) * u64::from(TILE_SIZE) + u64::from(px);
+                    let gy = u64::from(tile.y) * u64::from(TILE_SIZE) + u64::from(py);
+                    values.push(sampler.sample(tile.z, gx, gy));
+                }
+            }
+            let mut bytes = Vec::with_capacity(values.len() * std::mem::size_of::<f32>());
+            for value in values {
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
+            payloads.push((
+                TileCoord {
+                    z: tile.z,
+                    x: tile.x,
+                    y: tile.y,
+                },
+                bytes,
+            ));
+        }
+        let arena = self.block_arena.get_or_insert(
+            omo_engine::block_arena::BlockArenaWriter::new(
+                self.result_root.parent().unwrap_or(&self.result_root),
+                self.generation,
+            )
+            .map_err(|error| BackendError::new(error.to_string()))?,
+        );
+        let mut blocks = Vec::with_capacity(payloads.len());
+        for (tile, bytes) in payloads {
+            self.block_sequence = self.block_sequence.saturating_add(1);
+            let block_id = format!("{}-{}", request.source_id, self.block_sequence);
+            let (transport, content_sha256) = arena
+                .append(&block_id, &bytes)
+                .map_err(|error| BackendError::new(error.to_string()))?;
+            let block = NumericBlockRef {
+                block_id,
+                source_id: request.source_id.clone(),
+                generation: self.generation,
+                provenance: omo_protocol::map::ValueProvenance::NativeNumeric,
+                geometry: GridGeometry::WebMercatorTile {
+                    coord: tile,
+                    width: TILE_SIZE,
+                    height: TILE_SIZE,
+                },
+                pixel_format: BlockPixelFormat::R32Float,
+                decoder: ValueDecoderSpec::IdentityFloat {
+                    dtype: ScalarDtype::F32,
+                    scale: 1.0,
+                    offset: 0.0,
+                    no_data: None,
+                },
+                transport,
+                content_sha256,
+            };
+            if self.sources.get(&request.source_id).is_ok() {
+                self.sources
+                    .store_block(&request.source_id, block.clone())
+                    .map_err(|error| BackendError::new(error.to_string()))?;
+            }
+            blocks.push(block);
+        }
+        let result = BlockAcquireResult {
+            request_id: body
+                .get("request_id")
+                .and_then(Value::as_u64)
+                .unwrap_or_default(),
+            blocks,
+            cache_hits: 0,
+            cache_misses: 0,
+        };
+        serde_json::to_value(result).map_err(|error| BackendError::new(error.to_string()))
+    }
+
     /// `map_load_field`: resolve the run and valid time, read the regional field, and keep it in
     /// the bounded per-generation cache for tile rendering and inspection.
     fn map_load_field(&mut self, body: &Value) -> Result<Value, BackendError> {
@@ -982,7 +1905,7 @@ impl WorkerBackend for EngineBackend {
     /// `map_render_tiles`: rasterize the visible tile batch from the cached numeric field and
     /// write each non-empty tile as generation-scoped straight RGBA8 (`256 x 256`).
     fn map_render_tiles(&mut self, body: &Value) -> Result<Value, BackendError> {
-        use omo_engine::map::raster::{ColorLut, render_tile};
+        use omo_engine::map::raster::PixelSampler;
         use omo_protocol::map::{
             LayerError, RenderLayerKind, RenderTilesRequest, RenderTilesResult, RenderedTile,
         };
@@ -1000,7 +1923,6 @@ impl WorkerBackend for EngineBackend {
         if let Some(bad) = req.tiles.iter().find(|tile| !tile.is_valid()) {
             return Err(format!("invalid tile coordinate z{}/{}/{}", bad.z, bad.x, bad.y).into());
         }
-        let lut = ColorLut::new(&req.color_scale.palette).map_err(|e| e.to_string())?;
         let dir = self.result_root.join(format!("g{}", self.generation));
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let mut tiles = Vec::new();
@@ -1022,31 +1944,62 @@ impl WorkerBackend for EngineBackend {
                         });
                         continue;
                     };
-                    let sampler = field.values.sampler();
-                    for tile in &req.tiles {
-                        self.series_cancel.check().map_err(map_series_error)?;
-                        let (pixels, empty) = render_tile(
-                            &sampler,
-                            &lut,
-                            req.color_scale.min,
-                            req.color_scale.max,
-                            tile.z,
-                            tile.x,
-                            tile.y,
-                        );
-                        let rgba_path = if empty {
-                            String::new()
+                    let mut raw_tiles = Vec::with_capacity(req.tiles.len());
+                    {
+                        let sampler = field.values.sampler();
+                        for tile in &req.tiles {
+                            self.series_cancel.check().map_err(map_series_error)?;
+                            let mut values = Vec::with_capacity(
+                                (omo_protocol::map::MAP_TILE_SIZE.pow(2)) as usize,
+                            );
+                            let mut row = vec![f32::NAN; omo_protocol::map::MAP_TILE_SIZE as usize];
+                            for py in 0..omo_protocol::map::MAP_TILE_SIZE {
+                                sampler.sample_row(
+                                    tile.z,
+                                    u64::from(tile.y) * u64::from(omo_protocol::map::MAP_TILE_SIZE)
+                                        + u64::from(py),
+                                    u64::from(tile.x) * u64::from(omo_protocol::map::MAP_TILE_SIZE),
+                                    &mut row,
+                                );
+                                values.extend_from_slice(&row);
+                            }
+                            let empty = !values.iter().any(|value| value.is_finite());
+                            let mut bytes = Vec::with_capacity(values.len() * 4);
+                            for value in values {
+                                bytes.extend_from_slice(&value.to_le_bytes());
+                            }
+                            raw_tiles.push((*tile, bytes, empty));
+                        }
+                    }
+                    for (tile, bytes, empty) in raw_tiles {
+                        let block_ref = if empty {
+                            None
                         } else {
-                            let path = dir.join(format!(
-                                "tile_{}_{}_{}_{}_{}.rgba",
+                            let result = self.publish_block_payloads(
                                 req.revision,
-                                sanitize_layer_id(&layer.layer_id),
-                                tile.z,
-                                tile.x,
-                                tile.y
-                            ));
-                            write_atomic(&path, &pixels).map_err(|e| e.to_string())?;
-                            path.to_string_lossy().into_owned()
+                                field_id,
+                                vec![BlockPayload {
+                                    tile,
+                                    bytes,
+                                    pixel_format:
+                                        omo_protocol::data_source::BlockPixelFormat::R32Float,
+                                    decoder:
+                                        omo_protocol::data_source::ValueDecoderSpec::IdentityFloat {
+                                            dtype: omo_protocol::data_source::ScalarDtype::F32,
+                                            scale: 1.0,
+                                            offset: 0.0,
+                                            no_data: None,
+                                        },
+                                    provenance: omo_protocol::map::ValueProvenance::NativeNumeric,
+                                }],
+                            )?;
+                            serde_json::from_value::<omo_protocol::data_source::BlockAcquireResult>(
+                                result,
+                            )
+                            .map_err(|error| BackendError::new(error.to_string()))?
+                            .blocks
+                            .into_iter()
+                            .next()
                         };
                         tiles.push(RenderedTile {
                             layer_id: layer.layer_id.clone(),
@@ -1055,7 +2008,8 @@ impl WorkerBackend for EngineBackend {
                             y: tile.y,
                             width: omo_protocol::map::MAP_TILE_SIZE,
                             height: omo_protocol::map::MAP_TILE_SIZE,
-                            rgba_path,
+                            rgba_path: String::new(),
+                            block_ref,
                             empty,
                         });
                     }
@@ -1098,20 +2052,30 @@ impl WorkerBackend for EngineBackend {
                         };
                         let pixels =
                             pixels.filter(|px| px.as_chunks::<4>().0.iter().any(|p| p[3] != 0));
-                        let rgba_path = match &pixels {
-                            Some(pixels) => {
-                                let path = dir.join(format!(
-                                    "tile_{}_{}_{}_{}_{}.rgba",
-                                    req.revision,
-                                    sanitize_layer_id(&layer.layer_id),
-                                    tile.z,
-                                    tile.x,
-                                    tile.y
-                                ));
-                                write_atomic(&path, pixels).map_err(|e| e.to_string())?;
-                                path.to_string_lossy().into_owned()
-                            }
-                            None => String::new(),
+                        let empty = pixels.is_none();
+                        let block_ref = if let Some(bytes) = pixels {
+                            let result = self.publish_block_payloads(
+                                req.revision,
+                                &layer.layer_id,
+                                vec![BlockPayload {
+                                    tile: *tile,
+                                    bytes,
+                                    pixel_format:
+                                        omo_protocol::data_source::BlockPixelFormat::Rgba8Unorm,
+                                    decoder:
+                                        omo_protocol::data_source::ValueDecoderSpec::DisplayOnly,
+                                    provenance: omo_protocol::map::ValueProvenance::DisplayOnly,
+                                }],
+                            )?;
+                            serde_json::from_value::<omo_protocol::data_source::BlockAcquireResult>(
+                                result,
+                            )
+                            .map_err(|error| BackendError::new(error.to_string()))?
+                            .blocks
+                            .into_iter()
+                            .next()
+                        } else {
+                            None
                         };
                         tiles.push(RenderedTile {
                             layer_id: layer.layer_id.clone(),
@@ -1120,8 +2084,9 @@ impl WorkerBackend for EngineBackend {
                             y: tile.y,
                             width: omo_protocol::map::MAP_TILE_SIZE,
                             height: omo_protocol::map::MAP_TILE_SIZE,
-                            rgba_path,
-                            empty: pixels.is_none(),
+                            rgba_path: String::new(),
+                            block_ref,
+                            empty,
                         });
                     }
                 }
@@ -1584,26 +2549,6 @@ fn map_series_error(error: SeriesError) -> BackendError {
     }
 }
 
-/// Layer ids become part of a file name: keep `[A-Za-z0-9_-]`, replace everything else.
-fn sanitize_layer_id(id: &str) -> String {
-    id.chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect()
-}
-
-/// Write `bytes` to `path` via a sibling temp file and rename so readers never see a partial tile.
-fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-    let tmp = path.with_extension("rgba.tmp");
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)
-}
-
 fn map_fetch_error(error: omo_engine::map::fetch::FetchError) -> BackendError {
     use omo_engine::map::fetch::FetchError;
     match error {
@@ -1637,9 +2582,239 @@ fn main() {
 mod tests {
     use serde_json::json;
 
-    use super::{parse_fault_commit_step, parse_window_utc, snapshot_query_backend_error};
-    use omo_engine::snapshot::{SnapshotError, query::SnapshotQueryError};
     use omo_protocol::state::FailKind;
+    use omo_worker::server::WorkerBackend;
+
+    use super::{
+        EngineBackend, parse_fault_commit_step, parse_window_utc, regular_grid_from_points,
+        snapshot_query_backend_error,
+    };
+
+    use omo_engine::snapshot::{SnapshotError, query::SnapshotQueryError};
+
+    fn test_field() -> omo_engine::map::CachedField {
+        use omo_engine::map::{CachedField, GridValues, raster::RegularGrid};
+        use omo_protocol::map::{FieldStats, MapBbox, SourceLayout};
+        CachedField {
+            field_id: "field-1".into(),
+            entry_id: "fixture".into(),
+            reference_time_utc: "2026-01-01T00:00:00Z".into(),
+            valid_time_utc: "2026-01-01T00:00:00Z".into(),
+            variable: "t2m".into(),
+            unit: "K".into(),
+            source_layout: SourceLayout::DataSpatial,
+            source_object: "fixture-object".into(),
+            object_version: None,
+            coverage: MapBbox {
+                lat_min: -85.0,
+                lat_max: 85.0,
+                lon_spans: vec![[-180.0, 180.0]],
+            },
+            values: GridValues::Regular(RegularGrid {
+                lat_top: 85.0,
+                lon_west: -180.0,
+                dlat: 170.0,
+                dlon: 360.0,
+                nx: 2,
+                ny: 2,
+                values: vec![1.0, 2.0, 3.0, 4.0],
+            }),
+            stats: FieldStats {
+                valid_count: 4,
+                min: 1.0,
+                max: 4.0,
+                unit: "K".into(),
+            },
+        }
+    }
+
+    #[test]
+    fn registered_web_tile_acquire_uses_cached_payload_and_publishes_rgba_block() {
+        use omo_protocol::data_source::{
+            BlockAcquireResult, DataSourceSpec, TileScheme, ValueDecoderSpec,
+        };
+        use omo_worker::proxy::{TileCache, TileKey, TileProxy};
+        let dir = tempfile::tempdir().unwrap();
+        let mut png_bytes = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut png_bytes, 256, 256);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().unwrap();
+            let pixels = [9u8, 20, 30, 255].repeat(256 * 256);
+            writer.write_image_data(&pixels).unwrap();
+        }
+        let spec = DataSourceSpec::WebTile {
+            url_template: "http://127.0.0.1:1/{z}/{x}/{y}.png".into(),
+            scheme: TileScheme::Xyz,
+            auth_profile: None,
+            min_zoom: 0,
+            max_zoom: 12,
+            decoder: ValueDecoderSpec::LinearRgb {
+                weights: [1.0, 0.0, 0.0],
+                offset: 0.0,
+                no_data_rgb: None,
+            },
+        };
+        let mut backend = EngineBackend::default();
+        backend.result_root = dir.path().join("results");
+        backend.generation = 4;
+        let descriptor = backend.sources.register("web", spec.clone()).unwrap();
+        backend.tile_proxy = Some(TileProxy::open(dir.path(), true, 4096).unwrap());
+        let mut cache = TileCache::open_with_max_bytes(dir.path(), 4096).unwrap();
+        cache
+            .put(
+                &TileKey {
+                    source_hash: descriptor.source_hash,
+                    z: 1,
+                    x: 0,
+                    y: 0,
+                },
+                "image/png",
+                &png_bytes,
+                None,
+                None,
+            )
+            .unwrap();
+        let request = json!({
+            "request_id": 28,
+            "source_id": "web",
+            "transport": "arena_slice",
+            "bbox": {"lat_min": 0.0, "lat_max": 85.0, "lon_spans": [[-180.0, 0.0]]},
+            "zoom": 1,
+            "tiles": [{"z": 1, "x": 0, "y": 0}]
+        });
+        let result: BlockAcquireResult =
+            serde_json::from_value(backend.block_acquire(&request).unwrap()).unwrap();
+        assert_eq!(result.blocks.len(), 1);
+        let block = &result.blocks[0];
+        assert_eq!(
+            block.pixel_format,
+            omo_protocol::data_source::BlockPixelFormat::Rgba8Unorm
+        );
+        assert_eq!(
+            block.provenance,
+            omo_protocol::map::ValueProvenance::EncodedNumeric
+        );
+        let reader = omo_engine::block_arena::BlockArenaReader::open(block).unwrap();
+        assert_eq!(&reader.bytes()[..4], &[9, 20, 30, 255]);
+        assert_eq!(
+            backend
+                .sources
+                .get("web")
+                .unwrap()
+                .tile_payload(omo_protocol::map::TileCoord { z: 1, x: 0, y: 0 }),
+            Some(png_bytes.as_slice())
+        );
+    }
+
+    #[test]
+    fn feature_009_register_compute_validation_and_display_only_export_guard() {
+        use omo_protocol::data_source::SourceRegisterResult;
+        let mut backend = EngineBackend::default();
+        let registration = json!({
+            "request_id": 23,
+            "source_id": "fixture",
+            "spec": {
+                "kind": "om_field",
+                "entry_id": "fixture-entry",
+                "variable": "t2m",
+                "run": "latest_complete",
+                "valid_time_utc": "2026-01-01T00:00:00Z"
+            }
+        });
+        let registered = backend.source_register(&registration).unwrap();
+        let registered: SourceRegisterResult = serde_json::from_value(registered).unwrap();
+        assert_eq!(registered.request_id, 23);
+        assert_eq!(registered.descriptor.source_id, "fixture");
+
+        let graph = json!({
+            "graph": {
+                "output_node": "sample",
+                "nodes": [{"kind": "sample", "id": "sample", "source_id": "fixture", "interp": "bilinear"}]
+            }
+        });
+        let validation = backend.compute_validate(&graph).unwrap();
+        assert_eq!(validation["valid"], true);
+
+        let display = json!({
+            "request_id": 24,
+            "source_id": "basemap",
+            "spec": {
+                "kind": "web_tile",
+                "url_template": "https://tiles.example/{z}/{x}/{y}.png",
+                "scheme": "xyz",
+                "auth_profile": null,
+                "min_zoom": 0,
+                "max_zoom": 12,
+                "decoder": {"kind": "display_only"}
+            }
+        });
+        backend.source_register(&display).unwrap();
+        let export = json!({
+            "request_id": 25,
+            "source_id": "basemap",
+            "roi_bbox": {"lat_min": 0.0, "lat_max": 1.0, "lon_spans": [[0.0, 1.0]]},
+            "zoom": 1,
+            "max_rows": 100
+        });
+        let error = backend.source_export_arrow(&export).unwrap_err();
+        assert!(matches!(error.kind, Some(FailKind::InvalidArgument(_))));
+    }
+
+    #[test]
+    fn snapshot_grid_points_build_a_regular_sampling_grid() {
+        let grid = regular_grid_from_points(vec![
+            (100.0, 40.0, 1.0),
+            (101.0, 40.0, 2.0),
+            (100.0, 39.0, 3.0),
+            (101.0, 39.0, 4.0),
+        ])
+        .unwrap();
+        assert_eq!(grid.lat_top, 40.0);
+        assert_eq!(grid.lon_west, 100.0);
+        assert_eq!(grid.dlat, 1.0);
+        assert_eq!(grid.dlon, 1.0);
+        assert_eq!(grid.nx, 2);
+        assert_eq!(grid.ny, 2);
+        assert_eq!(grid.values, [1.0, 2.0, 3.0, 4.0]);
+    }
+
+    #[test]
+    fn map_render_tiles_returns_arena_blocks_and_writes_no_rgba_tiles() {
+        use omo_protocol::map::RenderTilesResult;
+        let dir = tempfile::tempdir().unwrap();
+        let mut backend = EngineBackend::default();
+        backend.result_root = dir.path().join("results");
+        backend.generation = 9;
+        backend.fields.insert(test_field());
+        let body = json!({
+            "request_id": 17,
+            "result_id": "tiles-1",
+            "field_id": "field-1",
+            "revision": 1,
+            "color_scale": {"palette": "viridis", "min": 1.0, "max": 4.0},
+            "layers": [{"layer_id": "forecast", "kind": "forecast_field", "path": null}],
+            "tiles": [{"z": 1, "x": 0, "y": 0}]
+        });
+        let value = backend.map_render_tiles(&body).unwrap();
+        let result: RenderTilesResult = serde_json::from_value(value).unwrap();
+        let tile = &result.tiles[0];
+        assert!(tile.rgba_path.is_empty());
+        let block = tile.block_ref.as_ref().unwrap();
+        assert!(matches!(
+            block.transport,
+            omo_protocol::data_source::BlockTransport::ArenaSlice { .. }
+        ));
+        let reader = omo_engine::block_arena::BlockArenaReader::open(block).unwrap();
+        assert_eq!(reader.bytes().len(), 256 * 256 * 4);
+        let generation = dir.path().join("results/g9");
+        let files = std::fs::read_dir(generation)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(files, ["blocks.arena"]);
+    }
 
     #[test]
     fn commit_fault_injection_is_only_accepted_by_gated_worker_builds() {

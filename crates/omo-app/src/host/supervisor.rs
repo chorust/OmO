@@ -161,7 +161,10 @@ impl SupervisorCore {
         };
         let ext = canonical_path.extension().and_then(|ext| ext.to_str());
         if !canonical_path.starts_with(&canonical_root)
-            || !matches!(ext, Some("arrow" | "parquet" | "rgba" | "png" | "f32bin"))
+            || !matches!(
+                ext,
+                Some("arrow" | "parquet" | "rgba" | "png" | "f32bin" | "arena")
+            )
         {
             return false;
         }
@@ -625,6 +628,10 @@ fn is_tracked_request(kind: &str) -> bool {
             | "map_render_tiles"
             | "map_inspect"
             | "map_layer_probe"
+            | "source_register"
+            | "block_acquire"
+            | "source_export_arrow"
+            | "compute_validate"
     )
 }
 
@@ -634,7 +641,10 @@ fn collect_result_paths(value: &Value, out: &mut Vec<String>) {
     match value {
         Value::String(text) => {
             let ext = Path::new(text).extension().and_then(|ext| ext.to_str());
-            if matches!(ext, Some("arrow" | "parquet" | "rgba" | "png" | "f32bin")) {
+            if matches!(
+                ext,
+                Some("arrow" | "parquet" | "rgba" | "png" | "f32bin" | "arena")
+            ) {
                 out.push(text.clone());
             }
         }

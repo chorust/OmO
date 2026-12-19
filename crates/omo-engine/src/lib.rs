@@ -1,6 +1,7 @@
 //! DuckDB engine, verified bootstrap, query limits, and Arrow IPC results.
 
 pub mod archive;
+pub mod block_arena;
 pub mod bootstrap;
 pub mod catalog;
 pub mod config;
@@ -16,6 +17,7 @@ pub mod query;
 pub mod results;
 pub mod series;
 pub mod snapshot;
+pub mod source;
 pub mod spatial;
 pub mod types;
 

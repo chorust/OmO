@@ -20,10 +20,27 @@ fn round_trip<T: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug>(val
 }
 
 #[test]
+fn value_provenance_has_total_trust_order() {
+    let ordered = [
+        ValueProvenance::NativeNumeric,
+        ValueProvenance::EncodedNumeric,
+        ValueProvenance::PaletteDecoded,
+        ValueProvenance::DisplayOnly,
+    ];
+    for pair in ordered.windows(2) {
+        assert!(pair[0] < pair[1]);
+    }
+}
+
+#[test]
 fn value_provenance_uses_snake_case_wire_names() {
     assert_eq!(
         serde_json::to_value(ValueProvenance::NativeNumeric).unwrap(),
         json!("native_numeric")
+    );
+    assert_eq!(
+        serde_json::to_value(ValueProvenance::EncodedNumeric).unwrap(),
+        json!("encoded_numeric")
     );
     assert_eq!(
         serde_json::to_value(ValueProvenance::PaletteDecoded).unwrap(),
@@ -138,6 +155,7 @@ fn render_tiles_and_inspect_bodies_round_trip() {
             width: 256,
             height: 256,
             rgba_path: "/tmp/g1/tile_forecast_5_26_12.rgba".into(),
+            block_ref: None,
             empty: false,
         }],
         layer_errors: vec![LayerError {
@@ -224,7 +242,9 @@ fn sidecar_v3_is_supported_alongside_v1_and_v2() {
     assert!(is_supported_sidecar_schema("omo-export-sidecar/1"));
     assert!(is_supported_sidecar_schema(SIDECAR_SCHEMA_V2));
     assert!(is_supported_sidecar_schema(SIDECAR_SCHEMA_V3));
-    assert!(!is_supported_sidecar_schema("omo-export-sidecar/4"));
+    // 009: `/4` extends the composite export with source, compute-graph, and provenance metadata.
+    assert!(!is_supported_sidecar_schema("omo-export-sidecar/5"));
+    assert!(!is_supported_sidecar_schema("omo-export-sidecar/0"));
 }
 
 #[test]

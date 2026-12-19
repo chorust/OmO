@@ -425,6 +425,14 @@ impl<K: Eq + Hash + Clone, V> TileLruCache<K, V> {
         Some(value)
     }
 
+    /// Mutable lookup that also marks the entry most-recently-used.
+    pub fn get_mut(&mut self, key: &K) -> Option<&mut V> {
+        let stamp = self.next_stamp();
+        let (value, recency) = self.entries.get_mut(key)?;
+        recency.set(stamp);
+        Some(value)
+    }
+
     /// Look up `key` without updating its recency stamp.
     pub fn get_peek(&self, key: &K) -> Option<&V> {
         self.entries.get(key).map(|(value, _)| value)

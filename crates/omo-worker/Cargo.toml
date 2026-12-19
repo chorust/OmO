@@ -12,14 +12,21 @@ test-fault-injection = ["omo-engine/test-fault-injection"]
 clap.workspace = true
 omo-engine = { path = "../omo-engine" }
 omo-protocol = { path = "../omo-protocol" }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 tempfile.workspace = true
+tokio.workspace = true
+# Phase 2 (009): the tile proxy is confined to this crate. SQLite is compiled from source
+# (bundled) so no system libsqlite3 is required; `ureq` is the worker-only HTTP client.
+rusqlite = { version = "0.37", features = ["bundled"] }
+ureq = { version = "3.5", default-features = false, features = ["rustls", "gzip"] }
 
 [dev-dependencies]
 duckdb.workspace = true
+png = { version = "0.18.1", features = ["zlib-rs"] }
 
 [[bin]]
 name = "omo-worker"
