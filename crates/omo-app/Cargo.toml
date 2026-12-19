@@ -12,12 +12,14 @@ nsh-ui = ["nsh-ui-core", "dep:nsh-platform-linux", "dep:nsh-platform-macos"]
 in-process-engine = ["dep:omo-engine"]
 main-thread-probe-test = []
 dialog-test-seams = []
+map-cef = ["dep:cef"]
 
 [dependencies]
 anyhow.workspace = true
 arrow.workspace = true
 arrow-ipc.workspace = true
 clap.workspace = true
+cef = { version = "=156.7.0", optional = true, default-features = false }
 log.workspace = true
 memmap2.workspace = true
 omo-project = { path = "../omo-project" }
@@ -53,6 +55,11 @@ path = "src/main.rs"
 [[bin]]
 name = "omo-harness"
 path = "src/bin/omo-harness.rs"
+
+[[example]]
+name = "cef_s0_policy"
+path = "examples/cef_s0_policy.rs"
+required-features = ["map-cef"]
 
 [[test]]
 name = "export_scan"

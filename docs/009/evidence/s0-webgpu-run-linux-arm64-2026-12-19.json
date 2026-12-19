@@ -1,0 +1,68 @@
+{
+  "schema": "omo-s0-webgpu-run/1",
+  "run_date": "2026-12-19",
+  "host": {
+    "name": "lizhan-spark",
+    "os": "linux",
+    "arch": "aarch64",
+    "gpu": "NVIDIA GB10",
+    "driver": "580.173.02"
+  },
+  "cef": "156.0.31+chromium-156.0.8078.100",
+  "rust_toolchain": "1.100.0",
+  "command_flags": [
+    "--s0-benchmark",
+    "--force-device-scale-factor=1",
+    "--enable-unsafe-webgpu",
+    "--enable-features=Vulkan",
+    "--ignore-gpu-blocklist",
+    "--disable-background-timer-throttling",
+    "--disable-renderer-backgrounding"
+  ],
+  "workload": {
+    "maplibre_loaded": false,
+    "description": "synthetic two-layer r32float subtract, continuous pan/zoom and palette updates",
+    "input_layers": 2,
+    "texture_size": "1024x1024",
+    "canvas_css_size": "1024x1024",
+    "device_pixel_ratio": 1,
+    "target_frames": 600
+  },
+  "result": {
+    "ok": true,
+    "api": "WebGPU",
+    "adapter_vendor": "nvidia",
+    "adapter_architecture": "",
+    "adapter_device": "",
+    "adapter_description": "",
+    "max_texture_dimension_2d": 16384,
+    "r32float_storage_texture": true,
+    "timestamp_query": true,
+    "frames": 600,
+    "queue_work_completed": true,
+    "queue_drain_ms": 2.8,
+    "elapsed_ms": 9983,
+    "completed_elapsed_ms": 9986.9,
+    "fps_avg": 60.002,
+    "fps_completed": 60.079,
+    "p95_frame_ms": 16.8,
+    "p99_frame_ms": 16.8,
+    "gpu_p95_ms": 0.070464,
+    "gpu_p99_ms": 0.098816
+  },
+  "policy_result": {
+    "allowed_authorization_seen": true,
+    "blocked_listener_hits": 0,
+    "denied_callbacks": 2,
+    "denied_xhr": 1,
+    "denied_images": 1,
+    "denied_websockets": 0,
+    "websocket_note": "CSP blocked the trap WebSocket before CEF's native websocket_upgrade denial callback."
+  },
+  "acceptance": {
+    "fps_at_least_60": true,
+    "p95_at_most_16_7_ms": false,
+    "maplibre_webgpu_verified": false,
+    "t025_passed": false
+  }
+}

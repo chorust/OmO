@@ -1,0 +1,65 @@
+{
+  "schema": "omo-s0-maplibre-webgpu-poc-run/1",
+  "run_date": "2026-12-19",
+  "candidate": {
+    "repository": "https://github.com/maplibre/maplibre-gl-js",
+    "pull_request": 7411,
+    "state": "closed draft; superseded by upstream graphics modernization work",
+    "head": "9a4a57714b738423304c8a77030facd72ff7bee7",
+    "package_version": "6.6.0"
+  },
+  "host": {
+    "name": "lizhan-spark",
+    "os": "linux",
+    "arch": "aarch64",
+    "gpu": "NVIDIA GB10",
+    "driver": "580.173.02"
+  },
+  "cef": "156.0.31+chromium-156.0.8078.100",
+  "rust_toolchain": "1.100.0",
+  "maplibre_build": [
+    "npm ci --ignore-scripts",
+    "npm run codegen",
+    "npm run build-dev",
+    "npm run build-css"
+  ],
+  "bundle_assets_loaded_from_same_origin": [
+    "maplibre-gl-dev.mjs",
+    "maplibre-gl-shared-dev.mjs",
+    "maplibre-gl-worker-dev.mjs",
+    "maplibre-gl.css"
+  ],
+  "adapter": {
+    "vendor": "nvidia",
+    "architecture": "",
+    "device": "",
+    "description": "",
+    "max_texture_dimension_2d": 16384
+  },
+  "result": {
+    "ok": false,
+    "active_backend": "initializing",
+    "frames_rendered": 0,
+    "error": "TypeError: Cannot read properties of null (reading 'getExtension')",
+    "stack": [
+      "new Context (omo-app://bundle/maplibre-gl-dev.mjs:17414:6)",
+      "new Painter (omo-app://bundle/maplibre-gl-dev.mjs:22659:18)",
+      "Map._setupWebGPUPainter (omo-app://bundle/maplibre-gl-dev.mjs:30423:18)"
+    ],
+    "source_cause": "At the pinned PR head, src/webgl/context.ts Context construction receives a null WebGL context in WebGPU mode but calls the constructor argument gl.getExtension(...) unconditionally for EXT_color_buffer_half_float and EXT_color_buffer_float."
+  },
+  "s0_policy_result": {
+    "allowed_authorization_seen": true,
+    "blocked_listener_hits": 0,
+    "denied_callbacks": 2,
+    "denied_xhr": 1,
+    "denied_images": 1,
+    "denied_websockets": 0,
+    "websocket_note": "CSP blocked the trap WebSocket before CEF's native websocket_upgrade denial callback."
+  },
+  "acceptance": {
+    "maplibre_webgpu_initialized": false,
+    "frame_rate_measured": false,
+    "t025_passed": false
+  }
+}

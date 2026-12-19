@@ -1,5 +1,8 @@
 //! The M0 NSH workbench and its bounded shell panels.
 
+#[cfg(feature = "map-cef")]
+pub mod map_cef;
+
 mod dialogs;
 mod map_controls;
 mod map_view;
