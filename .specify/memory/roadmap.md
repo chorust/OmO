@@ -1,4 +1,29 @@
 <!--
+SYNC IMPACT REPORT (1.2.0, 2026-12-16)
+=====================================
+Version change: 1.1.0 → 1.2.0
+Bump rationale: MINOR — register 009 (Unified Numeric Tile/Chunk Data Sources, Local Tile
+Proxy & WGSL Map Viewport) with paired Constitution 2.0.0 amendment proposal, and converge
+006 (GeoMap) and 008 (Icechunk Source) onto the unified DataSourceSpec / NumericBlockRef
+data plane without modifying frozen 001–003 specs or orthogonal 004.
+
+Changes this revision:
+  - Added 009 (`specced`: `specs/009-unified-tile-source-wgsl-map/spec.md`) in three phases:
+    Phase 1 (`NumericBlockRef` + single-file `BlockArena` mmap, eliminating M2 `tile_*.rgba`
+    fragmentation), Phase 2 (worker-confined SQLite WAL `TileProxy` + `ValueDecoderSpec` /
+    `CpuValueDecoder` → Arrow IPC bridge), and Phase 3 (loopback binary HTTP + WGSL
+    `ComputeGraph` + `InferenceTensor` + pinned Chromium/CEF MapLibre WebGPU viewport, gated
+    on `docs/decisions/constitution-2.0.0-amendment.md` ratification and Phase 3 pre-spike).
+  - Aligned 006 (`GeoMap`) and 008 (Dynamical Icechunk `Source`) to consume 009's unified
+    `DataSourceSpec` / `BlockSource` contract.
+  - Left verified 001–003 specs frozen and 004 unchanged (its materialized Parquet snapshots
+    feed 009 as `NativeNumeric` sources).
+
+Specs affected: 006, 008, 009
+Open questions added/resolved: none (Constitution 2.0.0 ratification tracked as Phase 3 gate).
+-->
+
+<!--
 SYNC IMPACT REPORT (1.1.0, 2026-11-27)
 =====================================
 Version change: 1.0.9 → 1.1.0
@@ -383,9 +408,10 @@ Status legend (lifecycle): **undecided** · **needs-info** · **planned** ·
   *El Niño & Impact Statistics*) render interactively in pure Rust with zero QuickJS linkage,
   sub-second parameter re-slicing over local snapshots, and one-click underlying data export.
 - **Scope (in):** design §6.3 extended to Notebook interactive science components; reuses M1
-  plot/table and M2 tile/vector map engines.
+  plot/table and converges `GeoMap` onto `009`'s unified `DataSourceSpec` / `NumericBlockRef`
+  data plane (superseding M2 per-tile `.rgba` files).
 - **Scope (out):** TSX/QuickJS generative UI (007).
-- **Depends on:** 003, 005.
+- **Depends on:** 003, 005, 009 (Phases 1–2).
 
 ### 007 — L2 Generative NSH TSX Views (`AppView` Sandbox) & El Niño Benchmark  [status: planned]
 
@@ -412,19 +438,48 @@ Status legend (lifecycle): **undecided** · **needs-info** · **planned** ·
 
 ### 008 — M3 Dynamical Icechunk Source  [status: needs-info]
 
-- **Description:** A `Source` abstraction (`OmSource`, `IcechunkSource`), STAC discovery, the
-  same `station_series` / Notebook snapshot output, and the Icechunk snapshot id in the sidecar.
-- **Outcome:** Icechunk-backed series and grids flow through unchanged UI, Notebook, export,
-  and reports. (Design §7.6)
-- **Scope (in):** design §7.6.
-- **Depends on:** 002 (a STAC/reader spike may run in parallel at any point after 002).
+- **Description:** Plugs `IcechunkSource` (`DataSourceSpec::ZarrChunk`) and STAC discovery
+  into `009`'s unified `BlockSource` abstraction, producing the same `station_series` /
+  Notebook snapshot output and recording the Icechunk snapshot id in export sidecars.
+- **Outcome:** Icechunk-backed series and grids flow through unchanged UI, WGSL map compute,
+  Notebook, export, and reports. (Design §7.6)
+- **Scope (in):** design §7.6 aligned with `009`'s `DataSourceSpec` / `BlockSource` contract.
+- **Depends on:** 002, 009 (Phase 1–2 `BlockSource` contract; STAC/reader spike may run in
+  parallel at any point).
 - **Notes:** Previously numbered 005; renumbered to 008 on 2026-11-27 because Open-Meteo S3
   ERA5 (`004`) fulfills the immediate historical reanalysis requirement without waiting on
   Icechunk reader placement (OQ-7).
 
-Sequence (updated 2026-11-27): 001 → 002 → 003 → 004 → 005 → 006 → 007 (with an early NSH
-`0.7.1`/X11 + `AppView` pre-spike runnable in parallel with 004–006, and 008 Icechunk runnable
-in parallel once OQ-7 is decided).
+### 009 — Unified Numeric Tile/Chunk Data Sources, Local Tile Proxy & WGSL Map Viewport  [status: specced]
+
+- **Description:** Three-phase upgrade of the map and gridded data plane superseding M2's
+  per-tile `tile_*.rgba` transport: Phase 1 introduces `NumericBlockRef` + single-file
+  generation-scoped `BlockArena` (`mmap`) and app-side scalar recoloring; Phase 2 introduces
+  `DataSourceSpec`, shared `ValueDecoderSpec` (`IdentityFloat`, `LinearRgb`, `PaletteLut`,
+  `DisplayOnly`), a worker-confined single-file SQLite WAL `TileProxy` (`tile_cache.sqlite`),
+  and `CpuValueDecoder` → Arrow IPC `ResultRef` export for DuckDB SQL / local inference;
+  Phase 3 adds worker loopback binary HTTP (`127.0.0.1` + per-session token), WGSL
+  `ComputeGraph` cross-layer calculation, `InferenceTensor` streaming, and a pinned
+  Chromium/CEF + MapLibre GL JS WebGPU viewport inside `omo-app::ui`.
+- **Outcome:** Zero per-tile `.rgba` file fragmentation, mainstream Web map layers usable as
+  CORS-free cached numeric data sources for both GPU live math and DuckDB/AI analysis, and
+  60 fps WGSL compute/rendering with strict provenance propagation.
+- **Scope (in):** `NumericBlockRef` / `BlockArena`, `TileProxy` + SQLite WAL cache,
+  `ValueDecoderSpec` / `CpuValueDecoder`, `ComputeGraph` WGSL pipeline, `InferenceTensor`
+  ingestion, pinned CEF/MapLibre WebGPU viewport (`omo-app::ui` only), atomic provenance export.
+- **Scope (out):** Modifying frozen `001`–`003` specs; running heavy AI model inference inside
+  browser WebGPU; allowing direct non-loopback network requests from the map viewport; WebKitGTK
+  WebGPU on Linux.
+- **Depends on:** 003 (supersedes `RenderedTile.rgba_path`); Phases 1–2 comply with
+  Constitution `v1.4.0`; Phase 3 is gated on user ratification of
+  `docs/decisions/constitution-2.0.0-amendment.md` and a passing Phase 3 pre-spike on
+  `lizhan-spark` + CI.
+- **Spec dir:** specs/009-unified-tile-source-wgsl-map/ (draft 2026-12-16)
+
+Sequence (updated 2026-12-16): 001 → 002 → 003 → 004 → 005 → 006 → 007, with 009 Phases 1–2
+runnable immediately in parallel under Constitution `1.4.0` (feeding `006` `GeoMap` and `008`
+`IcechunkSource`), 009 Phase 3 gated on Constitution `2.0.0` ratification + pre-spike, and 008
+Icechunk runnable in parallel once OQ-7 is decided.
 
 ## Open Questions
 
@@ -522,4 +577,4 @@ Historical blockers found while writing this roadmap (2026-11-16, read-only chec
 
 ---
 
-**Version**: 1.1.0 | **Ratified**: 2026-11-16 | **Last Amended**: 2026-11-27
+**Version**: 1.2.0 | **Ratified**: 2026-11-16 | **Last Amended**: 2026-12-16
