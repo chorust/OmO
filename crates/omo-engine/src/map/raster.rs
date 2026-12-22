@@ -10,13 +10,16 @@
 //! bracketing Gaussian rows, then linear between the rows. Missing (`NaN`) cells make only the
 //! pixels that give them non-zero weight transparent.
 
-use omo_protocol::mercator::{TILE_SIZE, east_px, lat_of_global_y, normalize_lon, world_px};
+use omo_protocol::{
+    grid_math,
+    mercator::{TILE_SIZE, normalize_lon, world_px},
+};
 use thiserror::Error;
 
-use crate::grid::{MEAN_EARTH_RADIUS_M, reduced_gaussian::O1280, sphere_haversine_f64_v1};
+use crate::grid::{MEAN_EARTH_RADIUS_M, sphere_haversine_f64_v1};
 
 /// Entries in the pre-baked color table.
-pub const LUT_SIZE: usize = 4096;
+pub const LUT_SIZE: usize = grid_math::LUT_SIZE;
 
 #[derive(Debug, Error)]
 pub enum RasterError {
@@ -28,7 +31,7 @@ pub enum RasterError {
 /// render as `[0, 0, 0, 0]`.
 #[derive(Clone, Debug)]
 pub struct ColorLut {
-    table: Vec<[u8; 4]>,
+    inner: grid_math::ColorLut,
 }
 
 impl ColorLut {
@@ -49,39 +52,25 @@ impl ColorLut {
         ) {
             return Err(RasterError::UnknownPalette(palette.to_owned()));
         }
-        let table = (0..LUT_SIZE)
-            .map(|index| {
-                let mut color = at(index as f32 / (LUT_SIZE - 1) as f32);
-                color[3] = 255;
-                color
-            })
-            .collect();
-        Ok(Self { table })
+        let table = std::array::from_fn(|index| {
+            let mut color = at(index as f32 / (LUT_SIZE - 1) as f32);
+            color[3] = 255;
+            color
+        });
+        Ok(Self {
+            inner: grid_math::ColorLut::from_rgba_table(table),
+        })
     }
 
     /// `count >= 2` evenly spaced `[r, g, b]` samples from the low to the high end of the palette.
     pub fn legend_stops(&self, count: usize) -> Vec<[u8; 3]> {
-        let count = count.max(2);
-        (0..count)
-            .map(|i| {
-                let c = self.table[i * (LUT_SIZE - 1) / (count - 1)];
-                [c[0], c[1], c[2]]
-            })
-            .collect()
+        self.inner.legend_stops(count)
     }
 
     /// Color of `value` on the domain `[min, max]` (clamped). `NaN` is transparent. A
     /// degenerate or inverted domain maps every finite value to the palette midpoint.
     pub fn color(&self, value: f32, min: f64, max: f64) -> [u8; 4] {
-        if !value.is_finite() {
-            return [0, 0, 0, 0];
-        }
-        let t = if max > min && min.is_finite() && max.is_finite() {
-            ((f64::from(value) - min) / (max - min)).clamp(0.0, 1.0)
-        } else {
-            0.5
-        };
-        self.table[(t * (LUT_SIZE - 1) as f64).round() as usize]
+        self.inner.color(value, min, max)
     }
 }
 
@@ -116,101 +105,32 @@ pub trait PixelSampler {
     }
 }
 
-/// `v0 + (v1 - v0) t`, skipping a neighbour that has zero weight so a `NaN` there is harmless.
-fn lerp(v0: f32, v1: f32, t: f64) -> f32 {
-    if t <= 0.0 {
-        v0
-    } else if t >= 1.0 {
-        v1
-    } else if v0.is_nan() || v1.is_nan() {
-        f32::NAN
-    } else {
-        (f64::from(v0) + (f64::from(v1) - f64::from(v0)) * t) as f32
-    }
-}
-
-/// The two Gaussian rows bracketing `lat` and the weight of the southern one.
-fn bracket_rows(lat: f64) -> (usize, usize, f64) {
-    let last = O1280::rows() - 1;
-    let top = f64::from(O1280::lat_of_row(0));
-    let bottom = f64::from(O1280::lat_of_row(last));
-    if lat >= top {
-        return (0, 0, 0.0);
-    }
-    if lat <= bottom {
-        return (last, last, 0.0);
-    }
-    let near = O1280::row_near_lat(lat);
-    let y0 = if f64::from(O1280::lat_of_row(near)) >= lat {
-        near
-    } else {
-        near - 1
-    };
-    let y1 = y0 + 1;
-    let lat0 = f64::from(O1280::lat_of_row(y0));
-    let lat1 = f64::from(O1280::lat_of_row(y1));
-    (y0, y1, (lat0 - lat) / (lat0 - lat1))
-}
-
-fn sample_in_row(values: &[f32], y: usize, east: u64, world: u64) -> f32 {
-    let nx = O1280::nx(y) as usize;
-    let offset = O1280::row_offset(y) as usize;
-    let position = (east as f64 + 0.5) * nx as f64 / world as f64;
-    let c0 = (position.floor() as usize).min(nx - 1);
-    let frac = position - c0 as f64;
-    let c1 = (c0 + 1) % nx;
-    lerp(values[offset + c0], values[offset + c1], frac)
-}
-
-fn sample_with_rows(values: &[f32], rows: (usize, usize, f64), z: u8, gx: u64) -> f32 {
-    let world = world_px(z);
-    let east = east_px(z, gx & (world - 1));
-    let north = sample_in_row(values, rows.0, east, world);
-    if rows.0 == rows.1 {
-        return north;
-    }
-    lerp(north, sample_in_row(values, rows.1, east, world), rows.2)
-}
-
 /// One pixel of an O1280 field (`values` has `O1280::points()` entries).
 pub fn sample_o1280(values: &[f32], z: u8, gx: u64, gy: u64) -> f32 {
-    if gy >= world_px(z) {
-        return f32::NAN;
-    }
-    sample_with_rows(values, bracket_rows(lat_of_global_y(z, gy)), z, gx)
+    grid_math::sample_o1280(values, z, gx, gy)
 }
 
 /// [`PixelSampler`] over a dense O1280 value slice.
 #[derive(Clone, Copy)]
 pub struct O1280Sampler<'a> {
-    values: &'a [f32],
+    inner: grid_math::TrapezoidBilinear<'a>,
 }
 
 impl<'a> O1280Sampler<'a> {
     pub fn new(values: &'a [f32]) -> Self {
-        assert_eq!(
-            values.len(),
-            O1280::points() as usize,
-            "dense O1280 values expected"
-        );
-        Self { values }
+        Self {
+            inner: grid_math::TrapezoidBilinear::new(values),
+        }
     }
 }
 
 impl PixelSampler for O1280Sampler<'_> {
     fn sample(&self, z: u8, gx: u64, gy: u64) -> f32 {
-        sample_o1280(self.values, z, gx, gy)
+        self.inner.sample(z, gx, gy)
     }
 
     fn sample_row(&self, z: u8, gy: u64, gx0: u64, out: &mut [f32]) {
-        if gy >= world_px(z) {
-            out.fill(f32::NAN);
-            return;
-        }
-        let rows = bracket_rows(lat_of_global_y(z, gy));
-        for (offset, slot) in out.iter_mut().enumerate() {
-            *slot = sample_with_rows(self.values, rows, z, gx0 + offset as u64);
-        }
+        self.inner.sample_row(z, gy, gx0, out);
     }
 }
 
@@ -227,9 +147,20 @@ pub struct RegularGrid {
 }
 
 impl RegularGrid {
+    fn geometry(&self) -> grid_math::RegularGridGeometry {
+        grid_math::RegularGridGeometry {
+            lat_top: self.lat_top,
+            lon_west: self.lon_west,
+            dlat: self.dlat,
+            dlon: self.dlon,
+            nx: self.nx,
+            ny: self.ny,
+        }
+    }
+
     /// True when the longitude axis spans the full `360°` globe periodically.
     pub fn is_global_lon(&self) -> bool {
-        self.nx >= 2 && self.dlon > 0.0 && ((self.nx as f64) * self.dlon - 360.0).abs() <= 1e-4
+        self.geometry().is_global_lon()
     }
 
     pub fn lat_of_row(&self, y: usize) -> f64 {
@@ -243,64 +174,13 @@ impl RegularGrid {
     /// Bilinear value at `(lat, lon)`; `NaN` outside the grid or when a contributing corner is
     /// missing. Global `360°` grids wrap periodically from column `nx - 1` back to column `0`.
     pub fn sample(&self, lat: f64, lon: f64) -> f32 {
-        if self.nx == 0
-            || self.ny == 0
-            || self.values.len() < self.nx.saturating_mul(self.ny)
-            || self.dlat <= 0.0
-            || self.dlon <= 0.0
-            || !lat.is_finite()
-            || !lon.is_finite()
-        {
-            return f32::NAN;
-        }
-        let fy = (self.lat_top - lat) / self.dlat;
-        let max_y = (self.ny - 1) as f64;
-        if !(0.0..=max_y).contains(&fy) {
-            return f32::NAN;
-        }
-        let (y0, y1, ty) = if self.ny == 1 {
-            (0, 0, 0.0)
-        } else {
-            let y0 = (fy.floor() as usize).min(self.ny - 2);
-            (y0, y0 + 1, fy - y0 as f64)
-        };
-        let delta_lon = (lon - self.lon_west).rem_euclid(360.0);
-        let fx = delta_lon / self.dlon;
-        let (x0, x1, tx) = if self.is_global_lon() {
-            let x0 = (fx.floor() as usize) % self.nx;
-            let x1 = (x0 + 1) % self.nx;
-            (x0, x1, fx - fx.floor())
-        } else {
-            let max_x = (self.nx - 1) as f64;
-            if !(0.0..=max_x).contains(&fx) {
-                return f32::NAN;
-            }
-            if self.nx == 1 {
-                (0, 0, 0.0)
-            } else {
-                let x0 = (fx.floor() as usize).min(self.nx - 2);
-                (x0, x0 + 1, fx - x0 as f64)
-            }
-        };
-        let at = |y: usize, x: usize| self.values[y * self.nx + x];
-        let north = lerp(at(y0, x0), at(y0, x1), tx);
-        if y0 == y1 {
-            return north;
-        }
-        let south = lerp(at(y1, x0), at(y1, x1), tx);
-        lerp(north, south, ty)
+        self.geometry().sample(&self.values, lat, lon)
     }
 
     /// Sample global pixel `(gx, gy)` at zoom `z` with integer-wrapped `gx` so tile seams
     /// (including `x = 2^z - 1 -> 0`) receive bit-identical coordinates (`SC-006`).
     pub fn sample_global_px(&self, z: u8, gx: u64, gy: u64) -> f32 {
-        let world = world_px(z);
-        if gy >= world {
-            return f32::NAN;
-        }
-        let wrapped_gx = gx & (world - 1);
-        let lon = ((wrapped_gx as f64 + 0.5) / world as f64) * 360.0 - 180.0;
-        self.sample(lat_of_global_y(z, gy), lon)
+        self.geometry().sample_global_px(&self.values, z, gx, gy)
     }
 
     /// Nearest grid cell `(y, x, grid_lat, grid_lon, distance_m)` by spherical haversine.
@@ -372,17 +252,9 @@ impl PixelSampler for RegularSampler<'_> {
     }
 
     fn sample_row(&self, z: u8, gy: u64, gx0: u64, out: &mut [f32]) {
-        let world = world_px(z);
-        if gy >= world {
-            out.fill(f32::NAN);
-            return;
-        }
-        let lat = lat_of_global_y(z, gy);
-        for (offset, slot) in out.iter_mut().enumerate() {
-            let wrapped_gx = (gx0 + offset as u64) & (world - 1);
-            let lon = ((wrapped_gx as f64 + 0.5) / world as f64) * 360.0 - 180.0;
-            *slot = self.grid.sample(lat, lon);
-        }
+        self.grid
+            .geometry()
+            .sample_global_px_row(&self.grid.values, z, gy, gx0, out);
     }
 }
 

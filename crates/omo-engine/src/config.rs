@@ -93,6 +93,9 @@ pub struct BootstrapConfig {
     pub httpfs_timeout_ms: u64,
     #[serde(default)]
     pub no_network: bool,
+    /// Opt into the per-generation loopback block server used by the gated map viewport.
+    #[serde(default)]
+    pub local_http_enabled: bool,
     #[serde(default)]
     pub install_spatial_before_lock: bool,
     #[serde(default)]

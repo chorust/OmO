@@ -3,7 +3,7 @@
 
 Runs against the latest complete run: `map_load_field` over a small western-Europe window, a
 4-tile `map_render_tiles`, a `map_inspect` at one grid point and an `export` of the composite PNG
-with its `omo-export-sidecar/3`. A remote outage is reported as `skipped(network)` (exit 0) and is
+with its `omo-export-sidecar/4`. A remote outage is reported as `skipped(network)` (exit 0) and is
 never a pass: `status` is `passed` only when every step ran and every invariant held.
 """
 from __future__ import annotations
@@ -11,6 +11,8 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
+import struct
 import sys
 import tempfile
 from pathlib import Path
@@ -28,6 +30,40 @@ PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 def is_network(error: BaseException) -> bool:
     text = f"{type(error).__name__}: {error}".lower()
     return any(hint.lower() in text for hint in NETWORK_HINTS)
+
+
+def verify_rendered_tile(tile: dict) -> dict:
+    block = tile.get("block_ref")
+    if block is None:
+        rgba_path = tile.get("rgba_path")
+        assert rgba_path, (tile, "tile has neither a numeric block nor an RGBA path")
+        path = Path(rgba_path)
+        size = path.stat().st_size
+        assert size == tile["width"] * tile["height"] * 4, (tile, size)
+        return {"transport": "rgba_file", "bytes": size}
+
+    assert block["pixel_format"] == "r32_float", block
+    geometry = block["geometry"]
+    assert geometry["kind"] == "web_mercator_tile", geometry
+    assert geometry["coord"] == {"z": tile["z"], "x": tile["x"], "y": tile["y"]}, (tile, geometry)
+    transport = block["transport"]
+    assert transport["kind"] == "arena_slice", (tile, transport)
+    path = Path(transport["arena_path"])
+    offset = transport["offset"]
+    byte_len = transport["byte_len"]
+    expected_bytes = tile["width"] * tile["height"] * 4
+    assert byte_len == expected_bytes, (tile, byte_len, expected_bytes)
+    with path.open("rb") as arena:
+        arena.seek(offset)
+        payload = arena.read(byte_len)
+    assert len(payload) == byte_len, (tile, len(payload), byte_len)
+    assert hashlib.sha256(payload).hexdigest() == block["content_sha256"], block
+    finite_values = sum(
+        math.isfinite(value)
+        for (value,) in struct.iter_unpack("<f", payload)
+    )
+    assert finite_values > 0, (tile, "numeric block has no finite values")
+    return {"transport": "arena_slice", "bytes": byte_len, "finite_values": finite_values}
 
 
 def export_body(target: Path, entry: dict, loaded: dict) -> dict:
@@ -106,10 +142,9 @@ def main() -> int:
             assert len(rendered["tiles"]) == len(TILES), rendered["tiles"]
             filled = [t for t in rendered["tiles"] if not t["empty"]]
             assert filled, "no tile carries forecast pixels"
-            for tile in filled:
-                size = Path(tile["rgba_path"]).stat().st_size
-                assert size == tile["width"] * tile["height"] * 4, (tile, size)
+            tile_payloads = [verify_rendered_tile(tile) for tile in filled]
             report["tiles_filled"] = len(filled)
+            report["tile_transport"] = tile_payloads
 
             probe = client.request("map_inspect", {
                 "field_id": "ci-map", "latitude": 48.86, "longitude": 2.35, "max_distance_m": 25000,
@@ -125,8 +160,10 @@ def main() -> int:
             png = target.read_bytes()
             assert png[:8] == PNG_MAGIC, "export is not a PNG"
             sidecar = json.loads(Path(committed["sidecar"]).read_text())
-            assert sidecar["schema"] == "omo-export-sidecar/3", sidecar["schema"]
+            assert sidecar["schema"] == "omo-export-sidecar/4", sidecar["schema"]
             assert sidecar["data"]["sha256"] == hashlib.sha256(png).hexdigest(), "sidecar hash mismatch"
+            assert sidecar["sources"], "sidecar has no source manifest"
+            assert sidecar["compute_graph"] is None, "baseline smoke export unexpectedly contains a graph"
             report.update({"status": "passed", "png_bytes": len(png)})
             print(json.dumps(report))
             return 0

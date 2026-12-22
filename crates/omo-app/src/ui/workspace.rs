@@ -422,6 +422,10 @@ fn workspace_content() -> impl IntoElement {
                             }
                             match event.0.kind.as_str() {
                                 "ready" => {
+                                    #[cfg(feature = "map-cef")]
+                                    map.set_local_http_session(
+                                        event.0.body.get("local_http").cloned(),
+                                    );
                                     if previous_generation != 0
                                         && previous_generation != event.0.worker_generation
                                     {

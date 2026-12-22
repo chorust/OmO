@@ -7,6 +7,7 @@ mode="${1:-}"
 python3 - "$repo_root" "$mode" <<'PY'
 from __future__ import annotations
 
+import json
 import pathlib
 import re
 import shutil
@@ -30,6 +31,15 @@ APP_DIRECT_FORBIDDEN_RE = re.compile(
 )
 ENGINE_FORBIDDEN_RE = re.compile(r"^(?:zstd-sys|tokio|reqwest)$", re.I)
 HOST_NSH_RE = re.compile(r"\bnsh_[A-Za-z0-9_]*\b")
+HOST_CEF_RE = re.compile(r"\bcef\b|\bcef_[A-Za-z0-9_]*\b")
+CEF_DEP_RE = re.compile(r"^cef(?:[-_].*|)$", re.I)
+CEF_PLATFORMS = {"linux_arm64", "linux_amd64", "osx_arm64"}
+CEF_VERSION = "156.0.31+ge603d97+chromium-156.0.8078.100"
+CEF_SHA256 = {
+    "linux_arm64": "6c6898a58a11733ba097b5b850aff38287d0df17e4d9b9209ceff47eba087cd3",
+    "linux_amd64": "a6c3452c47f344f9f125c71dfc9d8965149bac7c8df1e23ffd80442a28ce1b62",
+    "osx_arm64": "1bd39ff38db20baa5b52768919d6599aafb4aacbc7fd192458496749a0630ee8",
+}
 
 
 def dependency_names(name: str, spec: object) -> list[str]:
@@ -104,7 +114,7 @@ def strip_rust_comments_and_strings(source: str) -> str:
     return "".join(out)
 
 
-def host_nsh_violations(base: pathlib.Path) -> list[str]:
+def host_source_violations(base: pathlib.Path) -> list[str]:
     violations: list[str] = []
     host_dir = base / "crates" / "omo-app" / "src" / "host"
     if not host_dir.is_dir():
@@ -112,11 +122,52 @@ def host_nsh_violations(base: pathlib.Path) -> list[str]:
     for path in sorted(host_dir.rglob("*.rs")):
         cleaned = strip_rust_comments_and_strings(path.read_text())
         for lineno, line in enumerate(cleaned.splitlines(), start=1):
-            matches = sorted(set(HOST_NSH_RE.findall(line)))
-            if matches:
+            nsh_matches = sorted(set(HOST_NSH_RE.findall(line)))
+            cef_matches = sorted(set(HOST_CEF_RE.findall(line)))
+            if nsh_matches:
                 violations.append(
-                    f"omo-app::host: forbidden NSH reference {', '.join(matches)} in {path}:{lineno}"
+                    f"omo-app::host: forbidden NSH reference {', '.join(nsh_matches)} in {path}:{lineno}"
                 )
+            if cef_matches:
+                violations.append(
+                    f"omo-app::host: forbidden CEF reference in {path}:{lineno}"
+                )
+    return violations
+
+
+def cef_lock_violations(base: pathlib.Path) -> list[str]:
+    path = base / "artifacts" / "cef.lock.json"
+    try:
+        lock = json.loads(path.read_text())
+    except (OSError, ValueError) as error:
+        return [f"CEF lock cannot be parsed: {error}"]
+    violations: list[str] = []
+    if lock.get("schema") != "omo-cef-lock/1":
+        violations.append("CEF lock has an unsupported schema")
+    if lock.get("cef_version") != CEF_VERSION:
+        violations.append(f"CEF lock version must be {CEF_VERSION}")
+    platforms = lock.get("platforms")
+    if not isinstance(platforms, dict) or set(platforms) != CEF_PLATFORMS:
+        violations.append("CEF lock platform set must be linux_arm64, linux_amd64, osx_arm64")
+        return violations
+    for name, entry in platforms.items():
+        if not isinstance(entry, dict):
+            violations.append(f"CEF lock entry {name} is invalid")
+            continue
+        url = entry.get("url", "")
+        digest = entry.get("sha256", "")
+        size = entry.get("size_bytes")
+        archive = entry.get("archive", "")
+        if not isinstance(url, str) or not url.startswith("https://cef-builds.spotifycdn.com/"):
+            violations.append(f"CEF lock entry {name} has an untrusted archive URL")
+        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            violations.append(f"CEF lock entry {name} has an invalid SHA-256 pin")
+        elif digest != CEF_SHA256[name]:
+            violations.append(f"CEF lock entry {name} SHA-256 does not match the reviewed pin")
+        if not isinstance(size, int) or size <= 0:
+            violations.append(f"CEF lock entry {name} has an invalid archive size")
+        if not isinstance(archive, str) or not archive or pathlib.PurePosixPath(archive).name != archive:
+            violations.append(f"CEF lock entry {name} has an invalid archive filename")
     return violations
 
 
@@ -151,6 +202,8 @@ def static_violations(base: pathlib.Path) -> list[str]:
                 for dep in dependency_names(name, spec):
                     if UI_RE.match(dep):
                         violations.append(f"{package}: forbidden UI dependency `{dep}` in {path}")
+                    if CEF_DEP_RE.match(dep):
+                        violations.append(f"{package}: forbidden CEF dependency `{dep}` in {path}")
     path, app_data = package_manifest(base, APP)
     for table in dependency_tables(app_data):
         for name, spec in table.items():
@@ -194,12 +247,15 @@ def static_violations(base: pathlib.Path) -> list[str]:
     workspace_version = workspace_duckdb.get("version") if isinstance(workspace_duckdb, dict) else workspace_duckdb
     if workspace_version != "=1.20000.1":
         violations.append(f"workspace: duckdb must be pinned to =1.20000.1, found {workspace_version!r}")
-    violations.extend(host_nsh_violations(base))
+    violations.extend(host_source_violations(base))
+    violations.extend(cef_lock_violations(base))
     return violations
 
 
 def copy_manifests(source: pathlib.Path, target: pathlib.Path) -> None:
     shutil.copy2(source / "Cargo.toml", target / "Cargo.toml")
+    (target / "artifacts").mkdir()
+    shutil.copy2(source / "artifacts" / "cef.lock.json", target / "artifacts" / "cef.lock.json")
     (target / "crates").mkdir()
     for path in (source / "crates").glob("*/Cargo.toml"):
         package_dir = target / "crates" / path.parent.name
@@ -226,6 +282,10 @@ def self_test() -> int:
         ("omo-protocol", "gpui", None),
         ("omo-worker", "tauri", None),
         ("omo-project", "nsh-platform-gpui", None),
+        ("omo-engine", "cef", None),
+        ("omo-protocol", "cef-dll-sys", None),
+        ("omo-worker", "cef-sys", None),
+        ("omo-project", "cef", None),
         ("omo-engine", "zstd-sys", None),
         ("omo-engine", "tokio", None),
         ("omo-engine", "reqwest", None),
@@ -261,14 +321,24 @@ def self_test() -> int:
         host_dir = host_case_root / "crates" / "omo-app" / "src" / "host"
         host_dir.mkdir(parents=True)
         (host_dir / "leak.rs").write_text(
-            "pub fn leak() { let _ = nsh_platform_linux::gtk4::glib::ControlFlow::Continue; }\n"
+            "pub fn leak() { let _ = nsh_platform_linux::gtk4::glib::ControlFlow::Continue; let _ = cef::Browser::null(); }\n"
         )
         if not static_violations(host_case_root):
-            failures.append("injection not detected: omo-app::host -> nsh_platform_linux")
+            failures.append("injection not detected: omo-app::host -> nsh_platform_linux or cef")
+
+        lock_case_root = scratch / "cef-lock-pin"
+        lock_case_root.mkdir()
+        copy_manifests(root, lock_case_root)
+        lock_path = lock_case_root / "artifacts" / "cef.lock.json"
+        lock_data = json.loads(lock_path.read_text())
+        lock_data["platforms"]["linux_arm64"]["sha256"] = "0" * 64
+        lock_path.write_text(json.dumps(lock_data))
+        if not any("does not match the reviewed pin" in item for item in static_violations(lock_case_root)):
+            failures.append("injection not detected: modified CEF archive SHA-256")
     if failures:
         print("boundary self-test failed:", *failures, sep="\n  ", file=sys.stderr)
         return 1
-    print(f"boundary self-test passed ({len(cases) + 1} forbidden boundary injections detected)")
+    print(f"boundary self-test passed ({len(cases) + 2} forbidden boundary and lock-pin injections detected)")
     return 0
 
 

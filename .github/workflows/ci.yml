@@ -39,7 +39,11 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y pkg-config libgtk-4-dev libpango1.0-dev \
-            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+            libnspr4 libnss3 libdbus-1-3 libcups2t64 libx11-6 \
+            libxcomposite1 libxdamage1 libxext6 libxfixes3 libxrandr2 \
+            libgbm1 libexpat1 libxcb1 libxkbcommon0 libcairo2 libudev1 \
+            libasound2t64 libatspi2.0-0t64
       - name: Build locked workspace
         run: |
           if [ -n "${{ matrix.build_jobs }}" ]; then
@@ -52,6 +56,34 @@ jobs:
             export CARGO_BUILD_JOBS="${{ matrix.build_jobs }}"
           fi
           cargo +1.100.0 test --workspace --locked
+      - name: Prepare pinned CEF SDK for the pre-spike gate
+        if: matrix.duckomo_platform == 'linux_amd64' || matrix.duckomo_platform == 'osx_arm64'
+        run: |
+          CEF_ROOT=$(python3 scripts/prepare-009-cef.py \
+            --platform '${{ matrix.duckomo_platform }}' \
+            --cache-root "$RUNNER_TEMP/cef-cache")
+          case '${{ matrix.duckomo_platform }}' in
+            linux_amd64) CEF_PLATFORM_DIR=cef_linux_x86_64 ;;
+            osx_arm64) CEF_PLATFORM_DIR=cef_macos_aarch64 ;;
+          esac
+          CEF_PATH="$CEF_ROOT/156.0.31/$CEF_PLATFORM_DIR"
+          echo "CEF_PATH=$CEF_PATH" >> "$GITHUB_ENV"
+          if [ '${{ matrix.duckomo_platform }}' = linux_amd64 ]; then
+            echo "LD_LIBRARY_PATH=$CEF_PATH${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
+          fi
+      - name: Build gated CEF feature and S0 harness
+        if: matrix.duckomo_platform == 'linux_amd64' || matrix.duckomo_platform == 'osx_arm64'
+        run: |
+          cargo +1.100.0 build -p omo-app --features map-cef --locked
+          cargo +1.100.0 build -p omo-app --example cef_s0_policy --features map-cef --locked
+      - name: Test gated CEF feature
+        if: matrix.duckomo_platform == 'linux_amd64' || matrix.duckomo_platform == 'osx_arm64'
+        run: |
+          if [ '${{ matrix.duckomo_platform }}' = osx_arm64 ]; then
+            export DYLD_FRAMEWORK_PATH="$CEF_PATH${DYLD_FRAMEWORK_PATH:+:$DYLD_FRAMEWORK_PATH}"
+            export DYLD_LIBRARY_PATH="$CEF_PATH${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
+          fi
+          cargo +1.100.0 test -p omo-app --features map-cef --locked
       - name: Check dependency boundaries
         run: scripts/check-boundaries.sh
       - name: Check boundary self-test

@@ -23,12 +23,14 @@ pub const REQ_MAP_INSPECT: &str = "map_inspect";
 pub const REQ_MAP_LAYER_PROBE: &str = "map_layer_probe";
 
 /// Where a displayed or inspected value comes from.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ValueProvenance {
-    /// Sampled directly from the worker's numeric forecast field.
+    /// Sampled directly from a native numeric field or tensor.
     NativeNumeric,
-    /// Reserved for post-M2 validated palette inversion.
+    /// Formula-encoded numeric raster (for example, Terrain-RGB).
+    EncodedNumeric,
+    /// Numeric values decoded from a visual color palette.
     PaletteDecoded,
     /// Rendered imagery or vectors; never a measured value.
     DisplayOnly,
@@ -39,6 +41,7 @@ impl ValueProvenance {
     pub fn label(self) -> &'static str {
         match self {
             Self::NativeNumeric => "native numeric",
+            Self::EncodedNumeric => "encoded numeric",
             Self::PaletteDecoded => "palette decoded",
             Self::DisplayOnly => "display only",
         }
@@ -200,6 +203,9 @@ pub struct RenderedTile {
     pub width: u32,
     pub height: u32,
     pub rgba_path: String,
+    /// Generation-owned raw data block for app-side recoloring or direct raster display.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_ref: Option<crate::data_source::NumericBlockRef>,
     pub empty: bool,
 }
 

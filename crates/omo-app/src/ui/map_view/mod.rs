@@ -82,6 +82,27 @@ pub(super) struct StoredTile {
     pub key: RenderKey,
     /// `None` for an entirely transparent tile.
     pub image: Option<ImageSrc>,
+    /// Uncolored scalar data retained so palette/range edits stay in the app process.
+    pub raw_values: Option<Vec<f32>>,
+}
+
+fn forecast_tile_needs_worker(stored: Option<&StoredTile>, key: &RenderKey) -> bool {
+    stored.is_none_or(|stored| stored.key != *key)
+}
+
+fn recolor_values(values: &[f32], key: &RenderKey) -> Vec<u8> {
+    let table = std::array::from_fn(|index| {
+        let t = index as f32 / (omo_protocol::grid_math::LUT_SIZE - 1) as f32;
+        let [r, g, b] = omo_protocol::map::palette_rgb(&key.palette, t).unwrap_or([0, 0, 0]);
+        [r, g, b, 255]
+    });
+    let lut = omo_protocol::grid_math::ColorLut::from_rgba_table(table);
+    let min = f64::from_bits(key.min_bits);
+    let max = f64::from_bits(key.max_bits);
+    values
+        .iter()
+        .flat_map(|value| lut.color(*value, min, max))
+        .collect()
 }
 
 /// A rendered tile of a mounted archive: `key` is the archive path it was rendered from.
@@ -190,6 +211,10 @@ pub(super) struct MapController {
     /// Manual export path entry when the native save chooser is unavailable.
     pub export_manual_open: Signal<bool>,
     pub export_path_input: Signal<String>,
+    #[cfg(feature = "map-cef")]
+    pub(super) local_http_session: Signal<Option<Value>>,
+    #[cfg(feature = "map-cef")]
+    pub(super) compute_graph: Signal<Option<Value>>,
 }
 
 impl MapController {
@@ -248,6 +273,10 @@ impl MapController {
             exporting: signal(false),
             export_manual_open: signal(false),
             export_path_input: signal(String::new()),
+            #[cfg(feature = "map-cef")]
+            local_http_session: signal(None),
+            #[cfg(feature = "map-cef")]
+            compute_graph: signal(None),
         };
 
         // Auto-fit and auto-load whenever `(stations_hash, selected_entry)` changes while ready.
@@ -317,6 +346,17 @@ impl MapController {
             }
         });
         controller
+    }
+
+    #[cfg(feature = "map-cef")]
+    pub(super) fn set_local_http_session(&self, session: Option<Value>) {
+        self.local_http_session.set(session);
+    }
+
+    #[cfg(feature = "map-cef")]
+    #[allow(dead_code)]
+    pub(super) fn set_compute_graph(&self, graph: Option<Value>) {
+        self.compute_graph.set(graph);
     }
 
     pub fn set_doc_id(&self, doc_id: String) {
@@ -929,6 +969,43 @@ impl MapController {
         self.refresh_tiles();
     }
 
+    fn recolor_cached_forecast(&self, key: &RenderKey) {
+        let mut seen = HashSet::new();
+        let coords = self
+            .viewport
+            .get_untracked()
+            .visible_tiles()
+            .into_iter()
+            .map(|tile| tile.coord)
+            .filter(|coord| seen.insert((coord.z, coord.x, coord.y)))
+            .collect::<Vec<_>>();
+        let mut next_id = self.tile_ids.get();
+        self.tiles.update(|store| {
+            for coord in coords {
+                let tile_key = (coord.z, coord.x, coord.y);
+                let Some(stored) = store.get_mut(&tile_key) else {
+                    continue;
+                };
+                if stored.key == *key || stored.key.field_revision != key.field_revision {
+                    continue;
+                }
+                let Some(values) = stored.raw_values.as_ref() else {
+                    continue;
+                };
+                if values.is_empty() {
+                    stored.key = key.clone();
+                    continue;
+                }
+                let rgba = recolor_values(values, key);
+                next_id = next_id.saturating_add(1);
+                stored.id = next_id;
+                stored.image = Some(ImageSrc::rgba(TILE_SIZE, TILE_SIZE, rgba));
+                stored.key = key.clone();
+            }
+        });
+        self.tile_ids.set(next_id);
+    }
+
     pub fn refresh_tiles(&self) {
         if !self.worker_ready.get_untracked() {
             return;
@@ -943,6 +1020,9 @@ impl MapController {
             return;
         }
         let forecast_key = forecast.as_ref().map(|field| self.render_key(field));
+        if let Some(key) = &forecast_key {
+            self.recolor_cached_forecast(key);
+        }
         let (min, max) = forecast
             .as_ref()
             .map_or((0.0, 1.0), |field| self.color_domain(field));
@@ -962,11 +1042,9 @@ impl MapController {
             let tile_key = (coord.z, coord.x, coord.y);
             let mut missing = false;
             if let Some(key) = &forecast_key
-                && self.tiles.with(|store| {
-                    store
-                        .get_peek(&tile_key)
-                        .is_none_or(|stored| stored.key != *key)
-                })
+                && self
+                    .tiles
+                    .with(|store| forecast_tile_needs_worker(store.get_peek(&tile_key), key))
             {
                 need_forecast = true;
                 missing = true;
@@ -2065,19 +2143,47 @@ impl MapController {
             })
             .collect();
         let this = self.clone();
+        let read_key = forecast.clone();
         spawn(async move {
             let read = blocking(move || {
+                let mut reader = crate::host::block_reader::BlockReader::new();
                 tiles
                     .into_iter()
                     .map(|tile| {
-                        let bytes = if tile.empty || tile.rgba_path.is_empty() {
+                        let mut raw_values = if tile.layer_id == FORECAST_LAYER && tile.empty {
+                            Some(Vec::new())
+                        } else {
+                            None
+                        };
+                        let bytes = if tile.empty {
+                            None
+                        } else if let Some(block) = tile.block_ref.as_ref() {
+                            match block.pixel_format {
+                                omo_protocol::data_source::BlockPixelFormat::R32Float => {
+                                    reader.read_f32(block).ok().map(|values| {
+                                        let rgba = read_key
+                                            .as_ref()
+                                            .map(|key| recolor_values(&values, key))
+                                            .unwrap_or_default();
+                                        raw_values = Some(values);
+                                        rgba
+                                    })
+                                }
+                                omo_protocol::data_source::BlockPixelFormat::Rgba8Unorm => {
+                                    reader.read(block).ok()
+                                }
+                                omo_protocol::data_source::BlockPixelFormat::R16Float
+                                | omo_protocol::data_source::BlockPixelFormat::PngEncoded => None,
+                            }
+                        } else if tile.rgba_path.is_empty() {
                             None
                         } else {
-                            std::fs::read(&tile.rgba_path).ok().filter(|bytes| {
-                                bytes.len() == (TILE_SIZE as usize) * (TILE_SIZE as usize) * 4
-                            })
-                        };
-                        (tile, bytes)
+                            std::fs::read(&tile.rgba_path).ok()
+                        }
+                        .filter(|bytes| {
+                            bytes.len() == (TILE_SIZE as usize) * (TILE_SIZE as usize) * 4
+                        });
+                        (tile, bytes, raw_values)
                     })
                     .collect::<Vec<_>>()
             })
@@ -2085,25 +2191,26 @@ impl MapController {
             let Ok(read) = read else { return };
             let mut forecast_tiles = Vec::new();
             let mut archive_tiles = Vec::new();
-            for (tile, bytes) in read {
+            for (tile, bytes, raw_values) in read {
                 let id = this.tile_ids.get() + 1;
                 this.tile_ids.set(id);
                 let image = bytes.map(|bytes| ImageSrc::rgba(TILE_SIZE, TILE_SIZE, bytes));
                 if tile.layer_id == FORECAST_LAYER {
-                    forecast_tiles.push((tile, id, image));
+                    forecast_tiles.push((tile, id, image, raw_values));
                 } else {
                     archive_tiles.push((tile, id, image));
                 }
             }
             if let Some(key) = forecast {
                 this.tiles.update(|store| {
-                    for (tile, id, image) in forecast_tiles {
+                    for (tile, id, image, raw_values) in forecast_tiles {
                         store.insert(
                             (tile.z, tile.x, tile.y),
                             StoredTile {
                                 id,
                                 key: key.clone(),
                                 image,
+                                raw_values,
                             },
                         );
                     }
@@ -2224,7 +2331,79 @@ pub(super) fn hud_text(
 mod tests {
     use omo_protocol::map::{ForecastSampleState, InspectResult, ValueProvenance};
 
-    use super::hud_text;
+    use super::{RenderKey, StoredTile, forecast_tile_needs_worker, hud_text, recolor_values};
+
+    #[test]
+    fn recolored_cached_tiles_do_not_submit_worker_requests() {
+        use crate::host::{
+            map_host::{MapRequestScheduler, TilesIntent},
+            map_view::TileLruCache,
+        };
+        use serde_json::json;
+
+        let old_key = RenderKey {
+            field_revision: 7,
+            palette: "viridis".into(),
+            min_bits: 0.0f64.to_bits(),
+            max_bits: 1.0f64.to_bits(),
+        };
+        let new_key = RenderKey {
+            palette: "magma".into(),
+            ..old_key.clone()
+        };
+        let coord = (1, 0, 0);
+        let raw_values = vec![0.0, 0.5, 1.0];
+        let mut store = TileLruCache::new();
+        store.insert(
+            coord,
+            StoredTile {
+                id: 1,
+                key: old_key,
+                image: None,
+                raw_values: Some(raw_values.clone()),
+            },
+        );
+        let stored = store.get_mut(&coord).unwrap();
+        stored.image = Some(nsh_core::element::ImageSrc::rgba(
+            3,
+            1,
+            recolor_values(&raw_values, &new_key),
+        ));
+        stored.key = new_key.clone();
+
+        let mut scheduler = MapRequestScheduler::new(1);
+        let actions = if forecast_tile_needs_worker(store.get_peek(&coord), &new_key) {
+            scheduler.submit_tiles(TilesIntent {
+                field_revision: 7,
+                body: json!({"should_not_send": true}),
+            })
+        } else {
+            Vec::new()
+        };
+        assert!(actions.is_empty());
+        assert!(!scheduler.has_running());
+    }
+
+    #[test]
+    fn cached_scalar_tiles_recolor_locally_without_mutating_raw_values() {
+        let values = vec![0.0, 0.5, 1.0, f32::NAN];
+        let viridis = RenderKey {
+            field_revision: 7,
+            palette: "viridis".into(),
+            min_bits: 0.0f64.to_bits(),
+            max_bits: 1.0f64.to_bits(),
+        };
+        let magma = RenderKey {
+            palette: "magma".into(),
+            ..viridis.clone()
+        };
+        let first = recolor_values(&values, &viridis);
+        let second = recolor_values(&values, &magma);
+        assert_eq!(first.len(), 16);
+        assert_ne!(&first[..12], &second[..12]);
+        assert_eq!(&first[12..], &[0, 0, 0, 0]);
+        assert!(values[3].is_nan());
+    }
 
     #[test]
     fn hud_text_labels_forecast_native_numeric_stale_and_pmtiles_display_only() {

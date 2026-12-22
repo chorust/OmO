@@ -1,0 +1,34 @@
+{
+  "schema": "omo-v7-wgsl-gpu-parity/1",
+  "run_date": "2026-12-22",
+  "host": {
+    "name": "lizhan-spark",
+    "os": "linux",
+    "arch": "aarch64",
+    "gpu": "NVIDIA GB10"
+  },
+  "cef": "156.0.31+chromium-156.0.8078.100",
+  "ok": true,
+  "api": "WebGPU",
+  "adapter_vendor": "nvidia",
+  "compile_errors": [],
+  "identity": [-1, 2, -5],
+  "identity_nan_masks": [true, true, true],
+  "linear_rgb": [0.37299999594688416, null, null],
+  "palette_lut": [10, 90],
+  "palette_mid_purple": 50,
+  "palette_alpha_zero_nan": true,
+  "palette_cie_lab": [10, null, null],
+  "isolated_center_masked": true,
+  "compute_graph_output": [7, null, null, null],
+  "compute_graph_ok": true,
+  "policy_result": {
+    "allowed_authorization_seen": true,
+    "blocked_listener_hits": 0,
+    "denied_callbacks": 2,
+    "denied_xhr": 1,
+    "denied_images": 1,
+    "denied_websockets": 0,
+    "websocket_csp_blocked": true
+  }
+}

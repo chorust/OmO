@@ -3,9 +3,12 @@
 pub mod archive;
 pub mod attribution;
 pub mod coastlines;
+pub mod compute;
+pub mod data_source;
 pub mod export;
 pub mod frame;
 pub mod generation;
+pub mod grid_math;
 pub mod map;
 pub mod mercator;
 pub mod messages;

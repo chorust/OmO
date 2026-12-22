@@ -450,7 +450,9 @@ fn the_sidecar_records_the_full_provenance_of_the_snapshot() {
         layer("stations", ExportLayerKind::StationOverlay, 1.0),
     ]);
     let (composed, sidecar, sha) = sidecar_for(&req, Some(&uniform_field(10.0)));
-    assert_eq!(sidecar["schema"], "omo-export-sidecar/3");
+    assert_eq!(sidecar["schema"], "omo-export-sidecar/4");
+    assert!(sidecar["sources"].is_array());
+    assert!(sidecar["propagated_provenance"].is_string());
     assert_eq!(sidecar["exported_at_utc"], "2026-11-25T10:30:00Z");
     assert_eq!(sidecar["data"]["file"], "east-asia.png");
     assert_eq!(sidecar["data"]["format"], "png");

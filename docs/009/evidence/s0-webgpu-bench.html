@@ -1,0 +1,148 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>S0 WebGPU benchmark running</title>
+<style>
+  html, body { margin: 0; width: 100%; height: 100%; background: #101820; color: white; font: 16px sans-serif; }
+  body { display: grid; grid-template-rows: 1fr auto; }
+  canvas { width: 1024px; height: 1024px; max-width: 100vw; max-height: calc(100vh - 3rem); justify-self: center; align-self: center; }
+  #status { padding: .5rem; }
+</style>
+<canvas width="1024" height="1024"></canvas>
+<div id="status">Starting pinned CEF WebGPU benchmark…</div>
+<script type="module">
+const status = document.querySelector('#status');
+const canvas = document.querySelector('canvas');
+const report = value => {
+  const text = JSON.stringify(value);
+  status.textContent = text;
+  document.title = `S0_RESULT ${text}`;
+  console.log('S0_RESULT ' + text);
+};
+try {
+  if (!navigator.gpu) throw new Error('navigator.gpu unavailable');
+  const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+  if (!adapter) throw new Error('requestAdapter returned null');
+  const rawInfo = adapter.info ?? (adapter.requestAdapterInfo ? await adapter.requestAdapterInfo() : {});
+  const adapterInfo = {
+    vendor: rawInfo.vendor ?? '', architecture: rawInfo.architecture ?? '',
+    device: rawInfo.device ?? '', description: rawInfo.description ?? '',
+    features: [...adapter.features], maxTextureDimension2D: adapter.limits.maxTextureDimension2D,
+  };
+  if (!adapter.features.has('timestamp-query')) throw new Error('timestamp-query feature unavailable');
+  const device = await adapter.requestDevice({ requiredFeatures: ['timestamp-query'] });
+  const size = 1024;
+  const count = size * size;
+  const usageInput = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST;
+  const first = device.createTexture({ size: [size, size], format: 'r32float', usage: usageInput });
+  const second = device.createTexture({ size: [size, size], format: 'r32float', usage: usageInput });
+  const output = device.createTexture({ size: [size, size], format: 'r32float', usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING });
+  const a = new Float32Array(count);
+  const b = new Float32Array(count);
+  for (let i = 0; i < count; i++) { a[i] = (i % 997) / 997; b[i] = (i % 613) / 613; }
+  device.queue.writeTexture({ texture: first }, a, { bytesPerRow: size * 4 }, [size, size]);
+  device.queue.writeTexture({ texture: second }, b, { bytesPerRow: size * 4 }, [size, size]);
+  const computeModule = device.createShaderModule({ code: `
+    @group(0) @binding(0) var layer_a: texture_2d<f32>;
+    @group(0) @binding(1) var layer_b: texture_2d<f32>;
+    @group(0) @binding(2) var result: texture_storage_2d<r32float, write>;
+    @group(0) @binding(3) var<uniform> frame: vec4f;
+    @compute @workgroup_size(8, 8)
+    fn main(@builtin(global_invocation_id) id: vec3u) {
+      let dims = textureDimensions(result);
+      if (id.x >= dims.x || id.y >= dims.y) { return; }
+      let center = vec2f(dims) * 0.5;
+      let sample = (vec2f(id.xy) - center) / frame.z + center + frame.xy;
+      let raw = vec2i(floor(sample));
+      let size = vec2i(dims);
+      let p = ((raw % size) + size) % size;
+      let value = textureLoad(layer_a, p, 0).x - textureLoad(layer_b, p, 0).x;
+      textureStore(result, vec2i(id.xy), vec4f(value, 0.0, 0.0, 1.0));
+    }
+  ` });
+  const frameBuffer = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const computePipeline = device.createComputePipeline({ layout: 'auto', compute: { module: computeModule, entryPoint: 'main' } });
+  const computeBind = device.createBindGroup({ layout: computePipeline.getBindGroupLayout(0), entries: [
+    { binding: 0, resource: first.createView() }, { binding: 1, resource: second.createView() },
+    { binding: 2, resource: output.createView() }, { binding: 3, resource: { buffer: frameBuffer } },
+  ] });
+  const context = canvas.getContext('webgpu');
+  const format = navigator.gpu.getPreferredCanvasFormat();
+  context.configure({ device, format, alphaMode: 'opaque' });
+  const renderModule = device.createShaderModule({ code: `
+    @group(0) @binding(0) var result: texture_2d<f32>;
+    @group(0) @binding(1) var<uniform> frame: vec4f;
+    struct Out { @builtin(position) pos: vec4f, }
+    @vertex fn vs(@builtin(vertex_index) i: u32) -> Out {
+      var pos = array<vec2f, 3>(vec2f(-1.0,-1.0), vec2f(3.0,-1.0), vec2f(-1.0,3.0));
+      var out: Out; out.pos = vec4f(pos[i],0.0,1.0); return out;
+    }
+    @fragment fn fs(in: Out) -> @location(0) vec4f {
+      let p = vec2i(in.pos.xy);
+      let v = clamp(textureLoad(result,p,0).x * 0.5 + 0.5, 0.0, 1.0);
+      let palette = fract(frame.w * 0.0005);
+      return vec4f(clamp(v + palette * 0.15, 0.0, 1.0), 0.25 + 0.5 * (1.0-v), clamp(1.0-v + palette * 0.1, 0.0, 1.0), 1.0);
+    }
+  ` });
+  const renderPipeline = device.createRenderPipeline({ layout: 'auto', vertex: { module: renderModule, entryPoint: 'vs' }, fragment: { module: renderModule, entryPoint: 'fs', targets: [{ format }] }, primitive: { topology: 'triangle-list' } });
+  const renderBind = device.createBindGroup({ layout: renderPipeline.getBindGroupLayout(0), entries: [
+    { binding: 0, resource: output.createView() }, { binding: 1, resource: { buffer: frameBuffer } },
+  ] });
+  const frameIntervals = [];
+  let previous = 0;
+  let firstFrame = 0;
+  let frames = 0;
+  const targetFrames = 600;
+  const timestampQueries = device.createQuerySet({ type: 'timestamp', count: targetFrames * 2 });
+  const timestampBytes = targetFrames * 2 * 8;
+  const timestampResolve = device.createBuffer({ size: timestampBytes, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC });
+  const timestampReadback = device.createBuffer({ size: timestampBytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+  await new Promise(resolve => {
+    const frame = now => {
+      if (previous) frameIntervals.push(now - previous);
+      else firstFrame = now;
+      previous = now;
+      const zoom = 1.0 + 0.12 * Math.sin(frames * 0.035);
+      device.queue.writeBuffer(frameBuffer, 0, new Float32Array([frames * 0.37, frames * 0.21, zoom, frames]));
+      const encoder = device.createCommandEncoder();
+      encoder.writeTimestamp(timestampQueries, frames * 2);
+      const compute = encoder.beginComputePass();
+      compute.setPipeline(computePipeline); compute.setBindGroup(0, computeBind); compute.dispatchWorkgroups(size / 8, size / 8); compute.end();
+      const render = encoder.beginRenderPass({ colorAttachments: [{ view: context.getCurrentTexture().createView(), clearValue: { r: 0, g: 0, b: 0, a: 1 }, loadOp: 'clear', storeOp: 'store' }] });
+      render.setPipeline(renderPipeline); render.setBindGroup(0, renderBind); render.draw(3); render.end();
+      encoder.writeTimestamp(timestampQueries, frames * 2 + 1);
+      device.queue.submit([encoder.finish()]);
+      frames++;
+      if (frames >= targetFrames) { resolve(); return; }
+      requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+  });
+  const resolveEncoder = device.createCommandEncoder();
+  resolveEncoder.resolveQuerySet(timestampQueries, 0, targetFrames * 2, timestampResolve, 0);
+  resolveEncoder.copyBufferToBuffer(timestampResolve, 0, timestampReadback, 0, timestampBytes);
+  device.queue.submit([resolveEncoder.finish()]);
+  const submittedAt = performance.now();
+  const workDone = await Promise.race([
+    device.queue.onSubmittedWorkDone().then(() => true),
+    new Promise(resolve => setTimeout(() => resolve(false), 15000)),
+  ]);
+  const completedAt = performance.now();
+  if (!workDone) throw new Error('GPU queue did not complete within 15 seconds');
+  await timestampReadback.mapAsync(GPUMapMode.READ);
+  const rawTimestamps = new BigUint64Array(timestampReadback.getMappedRange().slice(0));
+  const gpuFrameTimes = [];
+  for (let i = 0; i < targetFrames; i++) gpuFrameTimes.push(Number(rawTimestamps[i * 2 + 1] - rawTimestamps[i * 2]) / 1e6);
+  timestampReadback.unmap();
+  gpuFrameTimes.sort((x, y) => x - y);
+  const gpuP95 = gpuFrameTimes[Math.floor((gpuFrameTimes.length - 1) * 0.95)];
+  const gpuP99 = gpuFrameTimes[Math.floor((gpuFrameTimes.length - 1) * 0.99)];
+  frameIntervals.sort((x, y) => x - y);
+  const p95 = frameIntervals[Math.floor((frameIntervals.length - 1) * 0.95)];
+  const p99 = frameIntervals[Math.floor((frameIntervals.length - 1) * 0.99)];
+  const elapsed = previous - firstFrame;
+  const elapsedIncludingGpuDrain = completedAt - firstFrame;
+  report({ ok: workDone, api: 'WebGPU', adapter: adapterInfo, r32floatStorageTexture: true, inputLayers: 2, operation: 'two-layer subtract + continuous pan/zoom + changing palette render', textureSize: `${size}x${size}`, canvasCssSize: `${canvas.clientWidth}x${canvas.clientHeight}`, devicePixelRatio, frames, queueWorkCompleted: workDone, queue_drain_ms: Number((completedAt - submittedAt).toFixed(3)), elapsed_ms: Number(elapsed.toFixed(3)), completed_elapsed_ms: Number(elapsedIncludingGpuDrain.toFixed(3)), fps_avg: Number(((frames - 1) * 1000 / elapsed).toFixed(3)), fps_completed: Number((frames * 1000 / elapsedIncludingGpuDrain).toFixed(3)), p95_frame_ms: Number(p95.toFixed(6)), p99_frame_ms: Number(p99.toFixed(6)), gpu_p95_ms: Number(gpuP95.toFixed(6)), gpu_p99_ms: Number(gpuP99.toFixed(6)) });
+} catch (error) {
+  report({ ok: false, error: String(error), stack: error?.stack ?? '' });
+}
+</script>

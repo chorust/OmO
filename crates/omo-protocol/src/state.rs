@@ -46,6 +46,9 @@ pub enum FailKind {
     SnapshotNotFound(String),
     /// A committed snapshot or its sidecar failed integrity checks.
     SnapshotCorrupt(String),
+    /// A request argument violates a protocol contract (009): malformed source or decoder
+    /// specs, `DisplayOnly` data used by numeric compute or export, or an invalid `ComputeGraph`.
+    InvalidArgument(String),
 }
 
 impl FailKind {

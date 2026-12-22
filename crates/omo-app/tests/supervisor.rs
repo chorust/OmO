@@ -187,8 +187,17 @@ impl WorkerProcess for ScriptedWorker {
         match (self.mode, request.kind.as_str()) {
             (
                 ScriptedMode::CrashOnQuery,
-                "query" | "series" | "map_load_field" | "map_render_tiles" | "map_inspect"
-                | "map_layer_probe",
+                "query"
+                | "series"
+                | "map_load_field"
+                | "map_render_tiles"
+                | "map_inspect"
+                | "map_layer_probe"
+                | "source_register"
+                | "block_acquire"
+                | "source_export_arrow"
+                | "compute_validate"
+                | "inference_tensor_publish",
             ) => {
                 self.exit_next_poll = true;
             }
@@ -513,6 +522,11 @@ fn map_request_kinds_are_tracked_and_crash_as_worker_crashed() {
         "map_render_tiles",
         "map_inspect",
         "map_layer_probe",
+        "source_register",
+        "block_acquire",
+        "source_export_arrow",
+        "compute_validate",
+        "inference_tensor_publish",
     ]
     .into_iter()
     .enumerate()
@@ -562,8 +576,9 @@ fn stale_map_results_delete_rgba_png_and_f32bin_files() {
     let tile = gen_dir.join("tile_forecast_5_26_12.rgba");
     let png = gen_dir.join("export_staging.png");
     let field = gen_dir.join("field_f1.f32bin");
+    let arena = gen_dir.join("blocks.arena");
     let keep = gen_dir.join("notes.txt");
-    for path in [&tile, &png, &field, &keep] {
+    for path in [&tile, &png, &field, &arena, &keep] {
         fs::write(path, b"stale").unwrap();
     }
     let mut core = SupervisorCore::with_result_root(2, Instant::now(), dir.path());
@@ -575,6 +590,7 @@ fn stale_map_results_delete_rgba_png_and_f32bin_files() {
         json!({
             "tiles": [{"layer_id": "forecast", "rgba_path": tile}],
             "readout_path": field,
+            "arena_path": arena,
             "png_path": png,
             "other_path": keep,
         }),
@@ -582,10 +598,10 @@ fn stale_map_results_delete_rgba_png_and_f32bin_files() {
     assert_eq!(
         disposition,
         EventDisposition::DiscardedStale {
-            result_files_deleted: 3
+            result_files_deleted: 4
         }
     );
-    assert!(!tile.exists() && !png.exists() && !field.exists());
+    assert!(!tile.exists() && !png.exists() && !field.exists() && !arena.exists());
     assert!(keep.exists(), "non-whitelisted files must survive");
 }
 
@@ -595,6 +611,7 @@ fn crash_reaps_the_whole_stale_generation_directory_recursively() {
     let old = dir.path().join("g1");
     fs::create_dir_all(old.join("nested")).unwrap();
     fs::write(old.join("tile_a.rgba"), b"a").unwrap();
+    fs::write(old.join("blocks.arena"), b"arena").unwrap();
     fs::write(old.join("nested").join("field.f32bin"), b"b").unwrap();
     fs::write(old.join("leftover.partial"), b"c").unwrap();
     let next = dir.path().join("g2");

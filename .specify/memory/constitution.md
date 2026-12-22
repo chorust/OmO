@@ -1,7 +1,7 @@
 <!--
 SYNC IMPACT REPORT
 ==================
-Version change: (unversioned stock template) → 1.0.0 → 1.1.0 → 1.2.0 → 1.3.0 → 1.4.0
+Version change: (unversioned stock template) → 1.0.0 → 1.1.0 → 1.2.0 → 1.3.0 → 1.4.0 → 2.0.0
 Bump rationale: MAJOR (initial ratification) — the stock Spec Kit placeholder template is
 replaced by the first real omobench constitution; MINOR (1.1.0) amends Principle VII for the
 user-approved, content-addressed Duckling snapshot selected for feature 001; MINOR (1.2.0)
@@ -16,11 +16,17 @@ build-only `macos-15-intel`) are verified and published directly via GitHub Acti
 MINOR (1.4.0, 2026-11-28) amends Principle II for the user-approved NSH pin upgrade from
 `=0.5.1` to `=0.7.2` (pure Rust, `default-features = false`, still zero QuickJS until L2)
 after root-causing M2 `S0-NSH070` as NSH 0.7+ Window Model v2 (`desktop::window()` +
-`current_window()`), backed by Spark X11 GUI regression and boundary-check evidence.
+`current_window()`), backed by Spark X11 GUI regression and boundary-check evidence;
+MAJOR (2.0.0, 2026-12-16) amends Principle II to authorize a pinned, proxy-isolated
+Chromium/CEF WebGPU Map Viewport inside `omo-app::ui` alongside the pure-Rust NSH `=0.7.2`
+workbench shell (gated on Phase 3 pre-spike evidence), and extends Principles I, IV, and V
+for `NumericBlockRef` (`BlockArena` single-file mmap + worker loopback binary HTTP),
+single-file SQLite WAL `TileProxy`, and provenance-preserving WGSL/CPU numeric tile decoding
+(`specs/009-unified-tile-source-wgsl-map/`, `docs/decisions/constitution-2.0.0-amendment.md`).
 
 Principles (template slot → new title):
   - [PRINCIPLE_1_NAME] → I. UI-Free Core Crates
-  - [PRINCIPLE_2_NAME] → II. One Native Shell: NSH Pure Rust, Exactly Pinned
+  - [PRINCIPLE_2_NAME] → II. Hybrid Native Shell + Governed WebGPU Map Viewport
   - [PRINCIPLE_3_NAME] → III. Pinned Engine, Per-Connection Verified Bootstrap
   - [PRINCIPLE_4_NAME] → IV. Supervised Engine Process and Explicit State Boundaries
   - [PRINCIPLE_5_NAME] → V. Staged, Gated Dynamic Reports
@@ -77,26 +83,47 @@ design disagree, this constitution governs and the disagreement MUST be raised a
 - The workspace is split into `omo-engine`, `omo-protocol`, `omo-worker`, `omo-project` (the
   four **core crates**) and `omo-app` (the only UI binary).
 - The four core crates MUST NOT depend, directly or transitively, on any UI framework:
-  no `nsh-*`, `gpui*`, or `tauri*`. CI MUST enforce this with `cargo tree -p <crate>` on every
-  change.
+  no `nsh-*`, `gpui*`, `tauri*`, or `cef*`. CI MUST enforce this with `cargo tree -p <crate>`
+  on every change.
 - `omo-app` is split into `omo-app::host`, which MUST NOT import `nsh_*`, and `omo-app::ui`,
   the only code that touches NSH. The `ui` layer is the only part replaced if the shell changes.
-- The release build of `omo-app` MUST NOT link DuckDB (`duckdb`, `libduckdb-sys`). The
-  in-process engine implementation may be used only behind an `omo-app` test feature.
+- The release build of `omo-app` MUST NOT link DuckDB (`duckdb`, `libduckdb-sys`) and MUST NOT
+  add direct HTTP client crates (`reqwest`, `ureq`, `hyper`, `isahc`). The in-process engine
+  implementation may be used only behind an `omo-app` test feature.
+- All external network I/O (Open-Meteo S3, user-configured Web tile sources XYZ/WMTS,
+  STAC/Icechunk) MUST originate exclusively from `omo-worker` (or a supervised
+  acquisition/proxy worker), never directly from `omo-app` or the map viewport. `omo-worker`
+  MAY expose a loopback-only (`127.0.0.1`) ephemeral-port HTTP binary endpoint with a
+  per-session random bearer/path token and CORS headers (`Access-Control-Allow-Origin`)
+  strictly to serve cached tile bytes and `NumericBlockRef` buffers to the local map viewport.
 
 Rationale: the shell is young and fast-moving, so a shell change, if the fallback in
 Principle II is ever needed, must cost only `omo-app::ui`. DuckDB and native-extension crashes
 must stay out of the UI process.
 
-### II. One Native Shell: NSH Pure Rust, Exactly Pinned
+### II. Hybrid Native Shell + Governed WebGPU Map Viewport
 
-- The main shell is an NSH **pure-Rust** application. All `nsh-*` crates MUST be pinned exactly
-  (`=0.7.2` per 1.4.0 amendment, upgraded from `=0.5.1` with Window Model v2 `desktop::window()`
-  migration and Spark X11 verification). `Cargo.lock` is committed and every build and CI job
-  uses `--locked`.
-- Embedding MUST NOT be used: no NSH inside GPUI (`nsh-platform-gpui` AppView) and no GPUI
-  inside NSH. `nsh-platform-gpui` and `gpui*` MUST NOT appear in the dependency tree.
-- The shell MUST NOT return to Tauri.
+- **Main Workbench Shell**: Remains an NSH **pure-Rust** application. All `nsh-*` crates MUST
+  be pinned exactly (`=0.7.2` per 1.4.0 amendment, upgraded from `=0.5.1` with Window Model v2
+  `desktop::window()` migration and Spark X11 verification). `Cargo.lock` is committed and
+  every build and CI job uses `--locked`.
+- **Governed WebGPU Map Viewport (Phase 3+)**: `omo-app::ui` MAY host an isolated, pinned
+  **Chromium/CEF** map viewport surface (or, if NSH adds native GPU surface mounting, a
+  pure-Rust `wgpu` surface) dedicated strictly to MapLibre GL JS + WGSL compute/render layers
+  (`zarr-layer` / `weather-map-layer` / first-party `omo-map-web` bundle), subject to four hard
+  constraints:
+  1. **No WebKitGTK / `wry` for WebGPU** on Linux; Chromium/CEF version MUST be explicitly
+     pinned with SHA-256 verification and documented in CI/release.
+  2. **Offline & Proxy-Only Network Policy**: The map viewport MUST load only bundled
+     first-party frontend assets and loopback `127.0.0.1` `omo-worker` URLs; direct outbound
+     internet access from the browser process MUST be blocked by request interception / CSP.
+  3. **Isolation**: All CEF/WebGPU integration MUST remain confined behind `omo-app::ui` (and
+     a dedicated frontend bundle directory), preserving `omo-app::host` as UI-free Rust.
+  4. **Pre-Gate Evidence (Principle VI)**: Enabling CEF/WebGPU in default builds MUST wait for
+     a passing Phase 3 pre-spike on the reference host (`lizhan-spark`, `linux_arm64` + NVIDIA
+     Vulkan/WebGPU) and CI (`linux_amd64`, `osx_arm64`).
+- No NSH inside GPUI (`nsh-platform-gpui` AppView) and no GPUI inside NSH. `nsh-platform-gpui`
+  and `gpui*` MUST NOT appear in the dependency tree. The shell MUST NOT return to Tauri.
 - Pin upgrades are allowed only to a published NSH **release** that NSH lists as compatible,
   never to `main`. Each upgrade needs evidence (Principle VI) and an amendment of the pin.
 - The only sanctioned fallback is design §7.3. If the M0 NSH acceptance (N1–N8) finds a
@@ -141,9 +168,21 @@ function existence does not prove correct behaviour.
   only length-prefixed protocol frames, and all logs go to stderr. Every message carries
   `(worker_generation, job_id, request_id)`. Messages from stale generations, and the result
   files they reference, are discarded.
-- Large results travel as Arrow IPC files referenced by `ResultRef`, not through the pipe. UI
-  surfaces hold only visible pages. Interactive queries have hard row and byte limits, and a
-  truncation is labelled as truncated.
+- Large tabular results travel as Arrow IPC files referenced by `ResultRef`, not through the
+  pipe. UI surfaces hold only visible pages. Interactive queries have hard row and byte limits,
+  and a truncation is labelled as truncated.
+- Gridded scalar fields, model inference tensors, and tile payloads travel as
+  `NumericBlockRef` (superseding M2's per-tile `tile_*.rgba` files), referencing either a
+  single generation-scoped `mmap` arena file (`results/g{gen}/blocks.arena`,
+  `BlockTransport::ArenaSlice`) reaped atomically on generation turnover/crash/exit, or the
+  worker's loopback binary HTTP endpoint (`BlockTransport::LocalHttp`) backed by the same
+  store. External Web tile caching MUST use a single-file SQLite WAL database
+  (`tile_cache.sqlite`) with bounded LRU eviction and ETag/TTL metadata.
+- Every `NumericBlockRef` carries a `ValueProvenance` (`native_numeric` | `encoded_numeric` |
+  `palette_decoded` | `display_only`) and a `ValueDecoderSpec` shared identically between CPU
+  decoders (DuckDB/inference) and WGSL shaders. `display_only` layers MUST be rejected by
+  numeric compute graphs and analytical exports; multi-layer operations propagate the
+  lowest-trust provenance (`max` in enum order) into HUD readouts and export sidecars.
 - Cancellation has three levels: soft interrupt, then up to 10 s drain, then kill the worker,
   restart it, and re-bootstrap. App exit goes straight to kill.
 - Labelize-style state boundaries are mandatory:
@@ -180,6 +219,9 @@ Rationale: crash isolation, reliable hard cancellation, and honest "is it saved"
   no native code. The host API is read-only `omo.*`. Resource limits are tighter than NSH
   defaults. L2 needs its own pre-spike to pass first.
 - Declarative (L1) comes first. TSX (L2) is used only for needs L1 provably cannot express.
+- The CEF Map Viewport executes **only first-party bundled map/WGSL code** and declarative
+  `ComputeGraph` specs; it MUST NOT execute arbitrary user- or agent-authored JavaScript and
+  does not weaken L1 (`ReportSpec`) or L2 (signed `.nshpkg` `AppView`) trust boundaries.
 
 Rationale: AI-generated report UI is the reason NSH was chosen, and it must arrive in stages
 with explicit trust boundaries. NSH sandboxing is application-level, not OS isolation.
@@ -290,4 +332,4 @@ auditable.
   milestone exit review.
 - Runtime guidance and open questions are tracked in `.specify/memory/roadmap.md`.
 
-**Version**: 1.4.0 | **Ratified**: 2026-11-16 | **Last Amended**: 2026-11-28
+**Version**: 2.0.0 | **Ratified**: 2026-11-16 | **Last Amended**: 2026-12-16

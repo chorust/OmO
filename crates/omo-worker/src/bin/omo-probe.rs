@@ -158,6 +158,7 @@ fn run(args: Args) -> Result<(ProbeReport, bool), String> {
             memory_limit: None,
             httpfs_timeout_ms: 15_000,
             no_network: args.no_network,
+            local_http_enabled: false,
             install_spatial_before_lock: args.r4,
             database_path: None,
             duckomo_remote_max_request: None,
