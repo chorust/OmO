@@ -252,6 +252,9 @@ fn request_loop(receiver: Arc<Mutex<Receiver<TcpStream>>>, state: Arc<SharedStat
         let Ok(mut stream) = connection else {
             break;
         };
+        // BSD/macOS inherits O_NONBLOCK from the listener; switch back to blocking so read/write
+        // timeouts govern multi-packet requests instead of failing with WouldBlock -> 400.
+        let _ = stream.set_nonblocking(false);
         let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
         let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
         let response = read_request(&stream).map(|request| handle_request(request, &state));
