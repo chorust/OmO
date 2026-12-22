@@ -114,9 +114,18 @@ Because upstream MapLibre WebGPU PR #7411 remains broken at `Context` constructi
 - **Uncapped (`--disable-gpu-vsync --disable-frame-rate-limit`)**: `ok=true`, `maplibre_webgl2_ok=true`, `overlay_sync_ok=true` (`600/600` frames, `max_sync_delta_deg=0`), `compile_errors=[]`, `fps_avg=1882.648`, `fps_completed=704.804`, `p50=0.4 ms`, `p95=0.9 ms`, `p99=1.3 ms`, `gpu_p95=0.076288 ms`, `gpu_p99=0.083456 ms`.
 - **Policy checks (both runs)**: `allowed_authorization_seen=true`, `blocked_listener_hits=0`, `denied_callbacks=2`, `denied_xhr=1`, `denied_images=1`, `S0_WS_BLOCKED`, zero MapLibre worker or console errors beyond the intentional CSP block probes.
 
+## NSH sibling child-surface focus round-trip (2026-12-22)
+
+With `T030` mounting `omo-app::ui::map_cef::embed` (`nsh-platform-linux` `NativeComponent` `"omo-cef-map"`, OSR `gtk4::Picture`) behind `--features map-cef`, we launched `target/debug/omo-app` on `DISPLAY=:0` connected to a live `target/debug/omo-worker` (`OMOBENCH_BOOTSTRAP_CONFIG=/tmp/omo-009-fault-bootstrap/bootstrap-config.json`):
+
+- Window created: `WID=71303172` (`2880×1920` physical pixels).
+- Clicking into the Map / CEF child surface kept window focus cleanly (`FOCUS_AFTER_MAP=71303172`).
+- Clicking back to the SQL editor panel and sending key events (`a b c`) succeeded with zero focus traps (`FOCUS_AFTER_SQL=71303172`, `APP_ALIVE_AFTER_FOCUS_ROUNDTRIP=true`), zero panics, zero missing-component warnings, and clean `SIGTERM` exit.
+- Chinese IME verification remains deferred per user instruction and is not counted as passed.
+
 ## Open acceptance items
 
 - Upstream MapLibre WebGPU PR #7411 still fails during `Context` construction; the hybrid **WebGL2 basemap + standalone WebGPU overlay** path passes unpatched at `704.804` completed fps uncapped (`p95=0.9 ms`, `gpu_p95=0.076 ms`) and `60.114 fps` vsync-capped (`p50=16.6 ms`, `p95=17.4 ms`, `gpu_p95=0.051 ms`).
-- Rerun NSH `=0.7.2` sibling focus with the actual sibling child-surface integration. Chinese IME verification is deferred per user instruction and remains unpassed. The original app process did not load an input module; its SQL query was restored to `SELECT 1 AS value`.
+- Formal sign-off on `T025`/`T036` requires deciding whether the hybrid WebGL2+WebGPU numbers satisfy the `<= 16.7 ms` gate (uncapped `p95=0.9 ms` / GPU `p95=0.051 ms`, vsync-capped `p95=17.4 ms`) and closing out the deferred Chinese IME item.
 
 Keep T025 unchecked and the gated CEF/WebGPU phases paused until all acceptance items have passing evidence.
