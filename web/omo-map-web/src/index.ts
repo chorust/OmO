@@ -1,9 +1,12 @@
 import * as maplibregl from "maplibre-gl";
 import type { Map as MlMap } from "maplibre-gl";
+import maplibreWorkerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
 import decoderShader from "./wgsl/decoders.wgsl?raw";
-import { ComputeGraphLayer } from "./layers/compute-layer";
+import { ComputeGraphLayer, WebGpuComputeOverlay } from "./layers";
 import "maplibre-gl/dist/maplibre-gl.css";
 import "./style.css";
+
+maplibregl.setWorkerUrl(maplibreWorkerUrl);
 
 type Session = { base_url: string; token: string };
 type BlockRef = {
@@ -24,6 +27,7 @@ let session: Session | undefined;
 let map: MlMap | undefined;
 let computeGraph: { output_node: string; nodes: unknown[] } | undefined;
 let computeLayer: ComputeGraphLayer | undefined;
+let webgpuOverlay: WebGpuComputeOverlay | undefined;
 let revision = 0;
 
 const localStyle: maplibregl.StyleSpecification = {
@@ -148,7 +152,37 @@ function onHostMessage(event: MessageEvent<HostMessage>): void {
 window.addEventListener("message", onHostMessage);
 window.addEventListener("pagehide", () => {
   window.removeEventListener("message", onHostMessage);
+  webgpuOverlay?.dispose();
+  webgpuOverlay = undefined;
   map?.remove();
   map = undefined;
 });
+
+async function runHybridSpike(): Promise<void> {
+  document.body.classList.add("s0-hybrid-bench");
+  const currentMap = ensureMap();
+  currentMap.resize();
+  const container = document.querySelector<HTMLElement>("#map")!;
+  await new Promise<void>((resolve) => {
+    if (currentMap.loaded()) resolve();
+    else currentMap.once("load", () => resolve());
+  });
+  const overlay = new WebGpuComputeOverlay(currentMap, container);
+  webgpuOverlay = overlay;
+  await overlay.init();
+  const result = await overlay.runBenchmark(600);
+  status.textContent = result.ok
+    ? `Hybrid WebGL2+WebGPU OK · ${result.fps_avg} fps · p95 ${result.p95_frame_ms} ms`
+    : "Hybrid WebGL2+WebGPU FAILED";
+  document.title = `S0_RESULT ${JSON.stringify(result)}`;
+}
+
+if (document.querySelector('meta[name="omo-s0-hybrid"][content="1"]')) {
+  void runHybridSpike().catch((error: unknown) => {
+    const payload = { ok: false, api: "WebGL2+WebGPU", error: String(error) };
+    status.textContent = error instanceof Error ? error.message : "Hybrid spike failed";
+    document.title = `S0_RESULT ${JSON.stringify(payload)}`;
+  });
+}
+
 window.parent.postMessage({ type: "omo.map.ready", protocol: 1 }, window.location.origin);

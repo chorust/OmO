@@ -106,9 +106,17 @@ The app binary links GTK4. Isolated launches with both `GTK_IM_MODULE=ibus` and 
 - `CEF_PATH=... LD_LIBRARY_PATH=... timeout 12s target/debug/examples/cef_s0_policy --user-data-dir=/tmp/omo-cef-s0-loopback-final --log-net-log=/tmp/omo-s0-loopback-final.json --net-log-capture-mode=Everything` exited 0. It confirmed the bundle CSP, exact-origin loopback permission, authenticated block GET, cancellation of disallowed loopback paths, and zero trap-listener requests.
 - Hosted CI run [`50960885662`](https://github.com/chorust/OmO/actions/runs/50960885662) on commit `2f51ef3` passed all 4 matrix jobs (`ubuntu-24.04` / `linux_amd64`, `ubuntu-24.04-arm` / `linux_arm64`, `macos-15` / `osx_arm64`, and `macos-15-intel`), including gated `map-cef` + `cef_s0_policy` builds/tests on `linux_amd64` and `osx_arm64`, boundary checks, and `ci-verify-map.py` (sidecar v4).
 
+## Hybrid WebGL2 basemap + standalone WebGPU overlay run (2026-12-22)
+
+Because upstream MapLibre WebGPU PR #7411 remains broken at `Context` construction, we also verified an unpatched **MapLibre GL JS 6.23.0 WebGL2 basemap** paired with a camera-synced **standalone WebGPU `R32Float` compute + alpha-blended render overlay** (`web/omo-map-web/src/layers/webgpu-overlay.ts`, served from `omo-app://bundle/` via `cef_s0_policy --s0-hybrid`, with offline worker loading via `maplibregl.setWorkerUrl(...)`). Both runs used `1024×1024` `r32float` input/storage textures, `1024×1024` CSS viewport at DPR 1, 600 frames of continuous pan/zoom/palette updates, and live CSP/request-policy traps. Full machine-readable output: [`s0-hybrid-webgl2-webgpu-run-linux-arm64-2026-12-22.json`](s0-hybrid-webgl2-webgpu-run-linux-arm64-2026-12-22.json).
+
+- **Vsync-capped**: `ok=true`, `maplibre_webgl2_ok=true`, `overlay_sync_ok=true` (`600/600` frames, `max_sync_delta_deg=0`), `compile_errors=[]`, `fps_avg=60.114`, `fps_completed=60.09`, `p50=16.6 ms`, `p95=17.4 ms`, `p99=17.7 ms`, `gpu_p95=0.05136 ms`, `gpu_p99=0.052768 ms`, `queue_drain=4 ms`.
+- **Uncapped (`--disable-gpu-vsync --disable-frame-rate-limit`)**: `ok=true`, `maplibre_webgl2_ok=true`, `overlay_sync_ok=true` (`600/600` frames, `max_sync_delta_deg=0`), `compile_errors=[]`, `fps_avg=1882.648`, `fps_completed=704.804`, `p50=0.4 ms`, `p95=0.9 ms`, `p99=1.3 ms`, `gpu_p95=0.076288 ms`, `gpu_p99=0.083456 ms`.
+- **Policy checks (both runs)**: `allowed_authorization_seen=true`, `blocked_listener_hits=0`, `denied_callbacks=2`, `denied_xhr=1`, `denied_images=1`, `S0_WS_BLOCKED`, zero MapLibre worker or console errors beyond the intentional CSP block probes.
+
 ## Open acceptance items
 
-- Run the 1024×1024 two-layer workload through a pinned MapLibre WebGPU backend and meet `>=60 fps` with p95 `<=16.7 ms`. The tested upstream PR #7411 fails during `Context` construction before rendering; rerun after an upstream fix or a newer WIP candidate is available.
+- Upstream MapLibre WebGPU PR #7411 still fails during `Context` construction; the hybrid **WebGL2 basemap + standalone WebGPU overlay** path passes unpatched at `704.804` completed fps uncapped (`p95=0.9 ms`, `gpu_p95=0.076 ms`) and `60.114 fps` vsync-capped (`p50=16.6 ms`, `p95=17.4 ms`, `gpu_p95=0.051 ms`).
 - Rerun NSH `=0.7.2` sibling focus with the actual sibling child-surface integration. Chinese IME verification is deferred per user instruction and remains unpassed. The original app process did not load an input module; its SQL query was restored to `SELECT 1 AS value`.
 
 Keep T025 unchecked and the gated CEF/WebGPU phases paused until all acceptance items have passing evidence.

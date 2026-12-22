@@ -252,6 +252,43 @@ impl MapLibreAssets {
     }
 }
 
+struct HybridBundleAssets {
+    root: std::path::PathBuf,
+}
+
+impl HybridBundleAssets {
+    fn open(directory: &std::path::Path) -> Result<Self, Box<dyn std::error::Error>> {
+        if !directory.join("index.html").is_file() {
+            return Err("hybrid bundle dist/index.html is missing".into());
+        }
+        Ok(Self {
+            root: directory.to_path_buf(),
+        })
+    }
+
+    fn read_asset(&self, relative_path: &str) -> Option<(&'static str, Vec<u8>)> {
+        if relative_path.is_empty()
+            || relative_path.contains(['?', '#', '\\', '%'])
+            || relative_path
+                .split('/')
+                .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+        {
+            return None;
+        }
+        let path = self.root.join(relative_path);
+        let bytes = std::fs::read(&path).ok()?;
+        let mime = match path.extension().and_then(|ext| ext.to_str()) {
+            Some("html") => "text/html",
+            Some("js" | "mjs") => "text/javascript",
+            Some("css") => "text/css",
+            Some("svg") => "image/svg+xml",
+            Some("png") => "image/png",
+            _ => return None,
+        };
+        Some((mime, bytes))
+    }
+}
+
 wrap_scheme_handler_factory! {
     struct S0SchemeHandlerFactory {
         html: String,
@@ -261,6 +298,7 @@ wrap_scheme_handler_factory! {
         maplibre_script: String,
         maplibre_css: String,
         maplibre_assets: Option<Arc<MapLibreAssets>>,
+        hybrid_assets: Option<Arc<HybridBundleAssets>>,
         wgsl_parity_script: String,
         wgsl_decoders: String,
         wgsl_sampling: String,
@@ -306,7 +344,22 @@ wrap_scheme_handler_factory! {
                 "omo-app://bundle/wgsl/decoders.wgsl" => ("text/plain", &self.wgsl_decoders),
                 "omo-app://bundle/wgsl/sampling.wgsl" => ("text/plain", &self.wgsl_sampling),
                 "omo-app://bundle/wgsl/compute_graph.wgsl" => ("text/plain", &self.wgsl_compute),
-                _ => return None,
+                other => {
+                    if let (Some(hybrid), Some(rel)) = (
+                        self.hybrid_assets.as_ref(),
+                        other.strip_prefix("omo-app://bundle/"),
+                    ) {
+                        let (mime, bytes) = hybrid.read_asset(rel)?;
+                        return Some(S0BundleResourceHandler::new(
+                            bytes,
+                            mime.into(),
+                            Arc::new(Mutex::new(0)),
+                            request_url,
+                            self.csp.clone(),
+                        ));
+                    }
+                    return None;
+                }
             };
             Some(S0BundleResourceHandler::new(
                 body.as_bytes().to_vec(),
@@ -526,8 +579,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let blocked_port_requests = Arc::new(AtomicUsize::new(0));
     let host = CefMapHost::new(LoopbackSession::new(allowed_port, TOKEN)?);
     let maplibre_mode = command_line.has_switch(Some(&CefString::from("s0-maplibre"))) != 0;
+    let hybrid_mode = command_line.has_switch(Some(&CefString::from("s0-hybrid"))) != 0;
     let wgsl_parity_mode = command_line.has_switch(Some(&CefString::from("s0-wgsl-parity"))) != 0;
     let benchmark = maplibre_mode
+        || hybrid_mode
         || wgsl_parity_mode
         || command_line.has_switch(Some(&CefString::from("s0-benchmark"))) != 0;
     let csp_only = command_line.has_switch(Some(&CefString::from("s0-bundle-csp-only"))) != 0;
@@ -540,12 +595,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         None
     };
+    let hybrid_assets = if hybrid_mode {
+        let directory = std::env::var_os("OMO_S0_HYBRID_DIST")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../web/omo-map-web/dist")
+            });
+        Some(Arc::new(HybridBundleAssets::open(&directory)?))
+    } else {
+        None
+    };
     let allowed_block_probe = if csp_only {
         String::new()
     } else {
         format!("<img src='http://127.0.0.1:{allowed_port}/v1/blocks/s0-smoke'>")
     };
-    let (html, benchmark_script, benchmark_css) = if wgsl_parity_mode {
+    let (html, benchmark_script, benchmark_css) = if hybrid_mode {
+        let raw_html = String::from_utf8(
+            hybrid_assets
+                .as_ref()
+                .expect("hybrid assets opened")
+                .read_asset("index.html")
+                .ok_or("hybrid bundle index.html missing")?
+                .1,
+        )?;
+        let injected = raw_html.replace(
+            "</head>",
+            "  <meta name=\"omo-s0-hybrid\" content=\"1\" />\n  </head>",
+        );
+        (injected, String::new(), String::new())
+    } else if wgsl_parity_mode {
         (
             include_str!("../../../docs/009/evidence/s0-wgsl-parity.html").to_owned(),
             String::new(),
@@ -598,6 +678,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         include_str!("../../../docs/009/evidence/s0-maplibre-webgpu-bench.js").to_owned(),
         include_str!("../../../docs/009/evidence/s0-maplibre-webgpu.css").to_owned(),
         maplibre_assets,
+        hybrid_assets,
         include_str!("../../../docs/009/evidence/s0-wgsl-parity.js").to_owned(),
         include_str!("../../../web/omo-map-web/src/wgsl/decoders.wgsl").to_owned(),
         include_str!("../../../web/omo-map-web/src/wgsl/sampling.wgsl").to_owned(),
@@ -669,6 +750,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "S0_POLICY_RESULT mode={} url={url} allowed_authorization_seen={auth_seen} blocked_listener_hits={blocked_hits} denied_callbacks={denied_callbacks} denied_xhr={denied_xhr} denied_images={denied_images} denied_websockets={denied_websockets}",
         if csp_only {
             "bundle-csp-only"
+        } else if hybrid_mode {
+            "hybrid-webgl2-webgpu"
         } else if wgsl_parity_mode {
             "wgsl-parity"
         } else if maplibre_mode {
