@@ -18,8 +18,8 @@
 
 ## Acceptance still required
 
-- T025 pre-spike items (upstream MapLibre WebGPU backend, strict `<= 16.7 ms` p95 display cadence, NSH `=0.7.2` sibling child-surface focus, and hosted `linux_amd64`/`osx_arm64` CI).
+- T025 pre-spike items (upstream MapLibre WebGPU backend, strict `<= 16.7 ms` p95 display cadence, and NSH `=0.7.2` sibling child-surface focus). Hosted CI across all 4 platforms (`linux_amd64`, `linux_arm64`, `osx_arm64`, `x86_64-apple-darwin`) including gated `map-cef` + `cef_s0_policy` passed in run `50960885662`.
 - T030 actual CEF child-surface mounting and app-host session/graph forwarding. Keep this behind the existing `map-cef` feature until T025 passes.
-- T036 complete V1–V8 matrix, CI evidence, and the still-blocked S0 acceptance items.
+- T036 complete V1–V8 matrix and the still-blocked S0 acceptance items.
 
-Hosted CI run `50462241270` and its per-platform results are recorded in `evidence/S0-CEF-WEBGPU.md`. This partial record does not satisfy T036.
+Hosted CI run [`50960885662`](https://github.com/chorust/OmO/actions/runs/50960885662) (`2f51ef3`) passed all four platform jobs (`linux_amd64`, `linux_arm64`, `osx_arm64`, `macos-15-intel`). This partial record does not satisfy T036.

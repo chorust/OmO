@@ -1,6 +1,6 @@
 # S0-CEF-WEBGPU pre-spike evidence
 
-**Status: NOT PASSED — T025 remains open.** CEF 156.0.31 starts on the local NVIDIA Vulkan host, and the synthetic WebGPU workload completes well within the GPU execution budget when frame pacing is disabled. The capped viewport run is borderline at the strict p95 threshold. A live `omo-app://bundle/` run confirms CSP is attached during CEF resource response construction, blocks external image/fetch/WebSocket attempts, and permits the allowlisted loopback block request after a narrowly-scoped CEF loopback-network permission grant. NSH sibling-surface focus and hosted cross-platform CI remain outstanding. Chinese IME verification is deferred per the user's instruction and is not counted as passed.
+**Status: NOT PASSED — T025 remains open.** CEF 156.0.31 starts on the local NVIDIA Vulkan host, and the synthetic WebGPU workload completes well within the GPU execution budget when frame pacing is disabled. The capped viewport run is borderline at the strict p95 threshold. A live `omo-app://bundle/` run confirms CSP is attached during CEF resource response construction, blocks external image/fetch/WebSocket attempts, and permits the allowlisted loopback block request after a narrowly-scoped CEF loopback-network permission grant. Hosted cross-platform CI passed on all 4 jobs (including `linux_amd64` and `osx_arm64` `map-cef` + `cef_s0_policy`) in run `50960885662`. NSH sibling-surface focus and the upstream MapLibre WebGPU initialization failure remain outstanding. Chinese IME verification is deferred per the user's instruction and is not counted as passed.
 
 ## Environment and pins
 
@@ -104,12 +104,11 @@ The app binary links GTK4. Isolated launches with both `GTK_IM_MODULE=ibus` and 
 - `cargo +1.100.0 check -p omo-app --locked` passed with default features, leaving `map-cef` opt-in.
 - `CEF_PATH=... LD_LIBRARY_PATH=... cargo +1.100.0 test -p omo-app --features map-cef --locked` passed all 83 unit and integration tests, including exact-origin loopback permission grants and WebSocket URL denial classification.
 - `CEF_PATH=... LD_LIBRARY_PATH=... timeout 12s target/debug/examples/cef_s0_policy --user-data-dir=/tmp/omo-cef-s0-loopback-final --log-net-log=/tmp/omo-s0-loopback-final.json --net-log-capture-mode=Everything` exited 0. It confirmed the bundle CSP, exact-origin loopback permission, authenticated block GET, cancellation of disallowed loopback paths, and zero trap-listener requests.
-- The pinned Linux AMD64 and macOS ARM64 CEF archives were downloaded and checksum-verified locally; the CI YAML parses and now builds the `cef_s0_policy` example on both hosted platforms. No hosted CI run has occurred. A local Linux AMD64 cross-check was attempted but stopped in `zstd-sys` because `x86_64-linux-gnu-gcc` is not installed; the ARM64 host cannot substitute for the native hosted runners.
+- Hosted CI run [`50960885662`](https://github.com/chorust/OmO/actions/runs/50960885662) on commit `2f51ef3` passed all 4 matrix jobs (`ubuntu-24.04` / `linux_amd64`, `ubuntu-24.04-arm` / `linux_arm64`, `macos-15` / `osx_arm64`, and `macos-15-intel`), including gated `map-cef` + `cef_s0_policy` builds/tests on `linux_amd64` and `osx_arm64`, boundary checks, and `ci-verify-map.py` (sidecar v4).
 
 ## Open acceptance items
 
 - Run the 1024×1024 two-layer workload through a pinned MapLibre WebGPU backend and meet `>=60 fps` with p95 `<=16.7 ms`. The tested upstream PR #7411 fails during `Context` construction before rendering; rerun after an upstream fix or a newer WIP candidate is available.
 - Rerun NSH `=0.7.2` sibling focus with the actual sibling child-surface integration. Chinese IME verification is deferred per user instruction and remains unpassed. The original app process did not load an input module; its SQL query was restored to `SELECT 1 AS value`.
-- Run the new `linux_amd64` and `osx_arm64` hosted CI jobs after these changes are on a CI-visible branch.
 
 Keep T025 unchecked and the gated CEF/WebGPU phases paused until all acceptance items have passing evidence.
