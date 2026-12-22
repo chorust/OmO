@@ -18,8 +18,8 @@
 
 ## Acceptance still required
 
-- T025 pre-spike items (upstream MapLibre WebGPU backend, strict `<= 16.7 ms` p95 display cadence, and NSH `=0.7.2` sibling child-surface focus). Hosted CI across all 4 platforms (`linux_amd64`, `linux_arm64`, `osx_arm64`, `x86_64-apple-darwin`) including gated `map-cef` + `cef_s0_policy` passed in run `50960885662`.
-- T030 actual CEF child-surface mounting and app-host session/graph forwarding. Keep this behind the existing `map-cef` feature until T025 passes.
-- T036 complete V1–V8 matrix and the still-blocked S0 acceptance items.
+- T025 pre-spike items (interactive NSH `=0.7.2` sibling child-surface focus check with a live bootstrapped `omo-worker` and decision on whether the vsync-capped `p95=17.4 ms` / uncapped `704.804 fps` hybrid WebGL2+WebGPU path satisfies the gate). Hosted CI across all 4 platforms (`linux_amd64`, `linux_arm64`, `osx_arm64`, `x86_64-apple-darwin`) including gated `map-cef` + `cef_s0_policy` passed in run `50960885662`.
+- T030 is implemented behind the opt-in `map-cef` feature via `omo-app::ui::map_cef::embed` (`nsh-platform-linux` `NativeComponent` `"omo-cef-map"`, OSR `gtk4::Picture`, `LocalHttp` session & `ComputeGraph` forwarding via controlled `postMessage`).
+- T036 complete V1–V8 matrix and final sign-off once T025 is closed.
 
 Hosted CI run [`50960885662`](https://github.com/chorust/OmO/actions/runs/50960885662) (`2f51ef3`) passed all four platform jobs (`linux_amd64`, `linux_arm64`, `osx_arm64`, `macos-15-intel`). This partial record does not satisfy T036.

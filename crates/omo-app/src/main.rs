@@ -106,7 +106,14 @@ fn install_linux_main_thread_probe() -> Option<MainThreadProbeGuard> {
 fn main() {
     use nsh_platform_linux::{AppOptions, AppSource, run_app};
 
+    #[cfg(feature = "map-cef")]
+    if let Some(code) = omo_app::ui::map_cef::init_cef_subprocess() {
+        std::process::exit(code);
+    }
+
     install_logger();
+    #[cfg(feature = "map-cef")]
+    nsh_platform_linux::set_components(omo_app::ui::map_cef::register_components);
     // NSH configures the process environment before starting GTK. Install the
     // optional probe only after the main context begins dispatching so its
     // writer thread cannot race that initialization.
@@ -124,6 +131,8 @@ fn main() {
             ..AppOptions::default()
         },
     );
+    #[cfg(feature = "map-cef")]
+    omo_app::ui::map_cef::shutdown_cef();
     if let Some(probe) = main_thread_probe.borrow_mut().take() {
         probe.finish();
     }

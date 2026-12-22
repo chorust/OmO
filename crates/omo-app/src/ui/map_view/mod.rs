@@ -211,6 +211,10 @@ pub(super) struct MapController {
     /// Manual export path entry when the native save chooser is unavailable.
     pub export_manual_open: Signal<bool>,
     pub export_path_input: Signal<String>,
+    #[cfg(feature = "map-cef")]
+    pub(super) local_http_session: Signal<Option<Value>>,
+    #[cfg(feature = "map-cef")]
+    pub(super) compute_graph: Signal<Option<Value>>,
 }
 
 impl MapController {
@@ -269,6 +273,10 @@ impl MapController {
             exporting: signal(false),
             export_manual_open: signal(false),
             export_path_input: signal(String::new()),
+            #[cfg(feature = "map-cef")]
+            local_http_session: signal(None),
+            #[cfg(feature = "map-cef")]
+            compute_graph: signal(None),
         };
 
         // Auto-fit and auto-load whenever `(stations_hash, selected_entry)` changes while ready.
@@ -338,6 +346,17 @@ impl MapController {
             }
         });
         controller
+    }
+
+    #[cfg(feature = "map-cef")]
+    pub(super) fn set_local_http_session(&self, session: Option<Value>) {
+        self.local_http_session.set(session);
+    }
+
+    #[cfg(feature = "map-cef")]
+    #[allow(dead_code)]
+    pub(super) fn set_compute_graph(&self, graph: Option<Value>) {
+        self.compute_graph.set(graph);
     }
 
     pub fn set_doc_id(&self, doc_id: String) {

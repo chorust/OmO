@@ -11,6 +11,12 @@ use serde_json::{Value, json};
 mod runtime;
 pub use runtime::{apply_csp_response_header, cef_permission_handler, cef_request_handler};
 
+#[cfg(all(feature = "nsh-ui", target_os = "linux"))]
+mod embed;
+#[cfg(all(feature = "nsh-ui", target_os = "linux"))]
+pub use embed::{init_cef_subprocess, register_components, shutdown_cef};
+
+pub const CEF_MAP_COMPONENT: &str = "omo-cef-map";
 pub const BUNDLE_ORIGIN: &str = "omo-app://bundle/";
 pub const BUNDLE_ENTRYPOINT: &str = "omo-app://bundle/index.html";
 
@@ -183,6 +189,49 @@ impl CefMapHost {
         }))
         .map_err(|error| error.to_string())
     }
+
+    pub fn snapshot_message(
+        revision: u64,
+        blocks: &[Value],
+        compute_graph: Option<&ComputeGraph>,
+        provenance: Option<&str>,
+    ) -> Value {
+        json!({
+            "type": "omo.map.snapshot",
+            "protocol": 1,
+            "revision": revision,
+            "blocks": blocks,
+            "compute_graph": compute_graph,
+            "provenance": provenance,
+        })
+    }
+}
+
+/// Parse the worker `ready` event's `local_http` object strictly for IPv4 loopback sessions.
+pub fn parse_local_http_session(local_http: &Value) -> Result<LoopbackSession, &'static str> {
+    let base_url = local_http
+        .get("base_url")
+        .and_then(Value::as_str)
+        .ok_or("local_http.base_url is missing")?;
+    let token = local_http
+        .get("token")
+        .and_then(Value::as_str)
+        .ok_or("local_http.token is missing")?;
+    let port_str = base_url
+        .strip_prefix("http://127.0.0.1:")
+        .ok_or("local_http.base_url must be http://127.0.0.1:<port>")?;
+    let port = port_str
+        .parse::<u16>()
+        .map_err(|_| "local_http.base_url has an invalid port")?;
+    LoopbackSession::new(port, token)
+}
+
+/// Serialize a controlled host->viewport `postMessage` call targeting only `window.location.origin`.
+pub fn post_message_js(payload: &Value) -> Result<String, String> {
+    let encoded = serde_json::to_string(payload).map_err(|error| error.to_string())?;
+    Ok(format!(
+        "window.postMessage({encoded}, window.location.origin);"
+    ))
 }
 
 fn safe_path_after_prefix<'a>(url: &'a str, prefix: &str) -> Option<&'a str> {
@@ -323,5 +372,36 @@ mod tests {
         let decision = CefRequestHandler::new(session())
             .on_before_resource_load("http://127.0.0.1:43127/v1/blocks/block-a");
         assert!(!format!("{decision:?}").contains(&"a".repeat(64)));
+    }
+
+    #[test]
+    fn parses_only_strict_loopback_ready_sessions() {
+        let token = "b".repeat(64);
+        let parsed = parse_local_http_session(&json!({
+            "base_url": "http://127.0.0.1:43127",
+            "token": token,
+        }))
+        .unwrap();
+        assert_eq!(parsed.port(), 43127);
+        for bad in [
+            json!({"base_url": "http://0.0.0.0:43127", "token": token}),
+            json!({"base_url": "http://localhost:43127", "token": token}),
+            json!({"base_url": "https://127.0.0.1:43127", "token": token}),
+            json!({"base_url": "http://127.0.0.1:0", "token": token}),
+            json!({"base_url": "http://127.0.0.1:43127/extra", "token": token}),
+            json!({"base_url": "http://127.0.0.1:43127", "token": "short"}),
+        ] {
+            assert!(parse_local_http_session(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn snapshot_and_post_message_bridge_use_controlled_origin() {
+        let message = CefMapHost::snapshot_message(3, &[], None, Some("native_numeric"));
+        assert_eq!(message["type"], "omo.map.snapshot");
+        assert_eq!(message["revision"], 3);
+        let js = post_message_js(&message).unwrap();
+        assert!(js.starts_with("window.postMessage("));
+        assert!(js.ends_with(", window.location.origin);"));
     }
 }

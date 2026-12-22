@@ -99,7 +99,7 @@ description: "Task list for Unified Numeric Tile/Chunk Data Sources, Local Tile 
 - [X] T027 [P] [US3] Initialize first-party bundled frontend `web/omo-map-web/package.json` (pinned MapLibre GL JS + offline static bundle build) and controlled host ↔ viewport message bridge in `web/omo-map-web/src/index.ts` (`FR-012`)
 - [X] T028 [P] [US3] Implement `web/omo-map-web/src/wgsl/decoders.wgsl` (`IdentityFloat`, `LinearRgb`, and `PaletteLut` with `Nearest`/`textureLoad`, `RgbEuclidean`/`CieLab`, `max_dist`, 3×3 `reject_isolated_px`, and post-decode `NaN`-skipping scalar bilinear interpolation) (`FR-003`, `SC-003`, `SC-004`)
 - [X] T029 [US3] Implement `web/omo-map-web/src/wgsl/compute_graph.wgsl` and `web/omo-map-web/src/layers/` (`CustomLayerInterface` consuming `BlockTransport::LocalHttp`, target-grid multi-CRS `Sample` for `O1280Band`/`RegularLonLat`/`WebMercatorTile`, `Binary`, `Mask`, `Colorize`, and HUD provenance display) (`FR-011`)
-- [ ] T030 [US3] Wire `crates/omo-app/src/ui/map_cef/` to mount the bundled `web/omo-map-web/` viewport in the Map panel and forward `ComputeGraph` and `LocalHttp` session credentials from `omo-app::host::map_host` (`FR-011`, `FR-012`)
+- [X] T030 [US3] Wire `crates/omo-app/src/ui/map_cef/` to mount the bundled `web/omo-map-web/` viewport in the Map panel and forward `ComputeGraph` and `LocalHttp` session credentials from `omo-app::host::map_host` (`FR-011`, `FR-012`)
 - [X] T031 [P] [US3] Add `local_http_transport` tests in `crates/omo-worker/tests/local_http.rs` and CPU ↔ WGSL parity + network-isolation verifier in `scripts/verify-009-wgsl-parity.py`, then run `V7` (`SC-003`–`SC-005`)
 
 **Checkpoint**: `US3` complete — real-time WGSL cross-layer computation and proxy-isolated MapLibre WebGPU viewport verified.

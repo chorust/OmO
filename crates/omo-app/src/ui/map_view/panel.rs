@@ -216,6 +216,10 @@ pub(in crate::ui) fn panel(controller: MapController) -> impl IntoElement {
     let stale_ctl = controller.clone();
     let is_stale = computed(move || stale_ctl.is_map_stale(true));
     let layers_open = controller.layers_open;
+    #[cfg(all(feature = "map-cef", target_os = "linux"))]
+    let cef_session = controller.local_http_session;
+    #[cfg(all(feature = "map-cef", target_os = "linux"))]
+    let cef_compute_graph = controller.compute_graph;
     let layer_panel_controller = controller.clone();
     let attribution_controller = controller.clone();
     let legend_title_ctl = controller.clone();
@@ -257,6 +261,28 @@ pub(in crate::ui) fn panel(controller: MapController) -> impl IntoElement {
                         .on_press(move |event: &PressEvent| press_handler.on_press(event))
                         .child(layer_stack),
                 )
+                .child({
+                    #[cfg(all(feature = "map-cef", target_os = "linux"))]
+                    {
+                        when(
+                            move || cef_session.get().is_some(),
+                            move || {
+                                native(crate::ui::map_cef::CEF_MAP_COMPONENT)
+                                    .app_class("absolute inset-0")
+                                    .prop("session", move || {
+                                        cef_session.get().unwrap_or(serde_json::Value::Null)
+                                    })
+                                    .prop("compute_graph", move || {
+                                        cef_compute_graph.get().unwrap_or(serde_json::Value::Null)
+                                    })
+                            },
+                        )
+                    }
+                    #[cfg(not(all(feature = "map-cef", target_os = "linux")))]
+                    {
+                        view().app_class("hidden")
+                    }
+                })
                 .child(
                     view()
                         .app_class("absolute left-2 top-2 flex-row flex-wrap gap-1")
