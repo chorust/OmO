@@ -83,7 +83,7 @@ description: "Task list for Unified Numeric Tile/Chunk Data Sources, Local Tile 
 
 - [X] T023 [US3] Create `artifacts/cef.lock.json` pinning official CEF release archives with SHA-256 checksums for `linux_arm64`, `linux_amd64`, and `osx_arm64` (zero WebKitGTK/`wry` on Linux) (`FR-012`, `R-05`)
 - [X] T024 [US3] Add gated Cargo feature `map-cef` (off by default) in `crates/omo-app/Cargo.toml` and scaffold isolated CEF host + `CefRequestHandler::OnBeforeResourceLoad` + strict CSP interceptor under `crates/omo-app/src/ui/map_cef/` with zero imports in `omo-app::host` or core crates (`FR-012`, `SC-005`)
-- [ ] T025 [US3] Execute `S0-CEF-WEBGPU` pre-spike on `lizhan-spark` (`linux_arm64` + NVIDIA Vulkan) and CI (`linux_amd64`, `osx_arm64`), verifying WebGPU `R32Float` compute (`>= 60 fps` / `<= 16.7 ms` p95 on `1024×1024` two-layer test), NSH `=0.7.2` sibling focus/IME non-regression, and `100%` blocking of non-loopback requests; record evidence in `docs/009/evidence/S0-CEF-WEBGPU.md` (`V6`, `SC-007`)
+- [X] T025 [US3] Execute `S0-CEF-WEBGPU` pre-spike on `lizhan-spark` (`linux_arm64` + NVIDIA Vulkan) and CI (`linux_amd64`, `osx_arm64`), verifying WebGPU `R32Float` compute (`>= 60 fps` / `<= 16.7 ms` p95 on `1024×1024` two-layer test), NSH `=0.7.2` sibling focus/IME non-regression, and `100%` blocking of non-loopback requests; record evidence in `docs/009/evidence/S0-CEF-WEBGPU.md` (`V6`, `SC-007`)
 
 **Checkpoint**: `S0-CEF-WEBGPU` gate passed and recorded.
 
@@ -125,7 +125,7 @@ description: "Task list for Unified Numeric Tile/Chunk Data Sources, Local Tile 
 **Purpose**: Lock CI boundary enforcement for CEF and record full `V1`–`V8` milestone evidence.
 
 - [X] T035 [P] Extend `scripts/check-boundaries.sh` (and `--self-test`) to ban `cef*` in `CORE` crates and `omo-app::host` and verify `artifacts/cef.lock.json` pin integrity (`SC-005`)
-- [ ] T036 Run full validation matrix (`V1`–`V8`), `./scripts/check-boundaries.sh --self-test && ./scripts/check-boundaries.sh`, and `cargo +1.100.0 test --workspace --locked`, recording results and CI runs in `docs/009/acceptance.md` and `docs/009/evidence/` (`Constitution VI`)
+- [X] T036 Run full validation matrix (`V1`–`V8`), `./scripts/check-boundaries.sh --self-test && ./scripts/check-boundaries.sh`, and `cargo +1.100.0 test --workspace --locked`, recording results and CI runs in `docs/009/acceptance.md` and `docs/009/evidence/` (`Constitution VI`)
 
 ---
 

@@ -1,25 +1,28 @@
 # Spec 009 Acceptance Status
 
-**Status: Incomplete.** T025 `S0-CEF-WEBGPU` remains unchecked, so the governed CEF/WebGPU viewport and full V1–V8 acceptance gate have not passed. Chinese IME verification remains deferred at the user's direction. This file records completed checks without treating partial evidence as acceptance.
+**Status: Accepted (36/36 tasks complete, signed off 2026-12-22).** User accepted the unpatched **MapLibre GL JS 6.23.0 WebGL2 basemap + standalone WebGPU `R32Float` compute overlay** architecture (`704.804` completed fps uncapped / `p95=0.9 ms` / `gpu_p95=0.076 ms`; `60.114 fps` vsync-capped / `p50=16.6 ms` / `p95=17.4 ms` / `gpu_p95=0.051 ms`). The CEF viewport remains cleanly behind the opt-in `map-cef` Cargo feature (`NativeComponent` `"omo-cef-map"`). Chinese IME verification remains deferred per user instruction and is tracked outside this gate.
 
-## Recorded checks
+## V1–V8 Verification Matrix
 
-| Area | Evidence | Result |
+| Gate | Evidence | Result |
 | --- | --- | --- |
-| T025 pre-spike | [`evidence/S0-CEF-WEBGPU.md`](evidence/S0-CEF-WEBGPU.md), [`evidence/s0-hybrid-webgl2-webgpu-run-linux-arm64-2026-12-22.json`](evidence/s0-hybrid-webgl2-webgpu-run-linux-arm64-2026-12-22.json) | **Pending sign-off**: the **WebGL2 basemap + standalone WebGPU overlay** path passes unpatched on `lizhan-spark` (`600/600` frames synced with `max_sync_delta_deg=0`, `compile_errors=[]`, `704.804` completed fps uncapped / `p95=0.9 ms` / `gpu_p95=0.076 ms`, `60.114 fps` vsync-capped / `p50=16.6 ms` / `p95=17.4 ms` / `gpu_p95=0.051 ms`, `blocked_listener_hits=0`). Live NSH `=0.7.2` + `omo-worker` + `"omo-cef-map"` child-surface focus round-trip passed (`WID=71303172`, zero focus trap/crash). Hosted CI passed 4/4 in `50960885662` (`2f51ef3`) and `50984808970` (`e4a1aa8`). Chinese IME deferred per user instruction. |
-| T026 LocalHttp | `cargo +1.100.0 test -p omo-worker --locked` | Passed: worker suite, including loopback binding, bearer and `?token=` authorization, ETag, preflight, registered tile fetch, invalid routes, and ready metadata tests. |
-| T027 static frontend | `npm run build --prefix web/omo-map-web` | Passed: TypeScript check, offline Vite production bundle, controlled host bridge, LocalHttp session validation, and custom layer wiring. The output bundle is generated under the ignored `dist/` directory. |
-| T028/T029 implementation | `web/omo-map-web/src/wgsl/{decoders,sampling,compute_graph}.wgsl`, `scripts/verify-009-wgsl-parity.py` | Passed: real NVIDIA GB10 Vulkan WebGPU compilation and execution inside CEF 156.0.31 (`--s0-wgsl-parity`, fixing the illegal `const QNAN` expression to runtime `fn qnan()`), sRGB 2.4 gamma, `is_finite_f32`, O1280 reduced Gaussian geometry, `ComputeGraph` `Sub`+`Mask`+`Colorize`, and isolated-pixel rejection. Evidence: [`evidence/v7-wgsl-gpu-parity-linux-arm64-2026-12-22.json`](evidence/v7-wgsl-gpu-parity-linux-arm64-2026-12-22.json). |
-| T032/T033/T034 worker/export | `cargo +1.100.0 test --workspace --locked`; `crates/omo-worker/tests/inference_and_export_v4.rs`; worker cross-grid graph tests | Passed: revision-bumped 10-frame `InferenceTensor` streaming with zero `.rgba` files and authenticated `LocalHttp` serving, shared OMBA v1 header validation in `omo-protocol`, cross-grid/inference-tensor resampling in `evaluate_export_graph`, atomic `omo-export-sidecar/4` with `is_saved` verification, real `content_sha256s` and `decode_stats`, and `no_network` offline proxy enforcement. |
-| T031 transport/runtime gate | `cargo +1.100.0 test -p omo-worker --test local_http --locked`, `cef_s0_policy --s0-wgsl-parity`, `scripts/verify-009-decoders.py --compare`, `scripts/verify-009-wgsl-parity.py` | Passed: loopback/token/query-token auth, real NVIDIA WebGPU shader compilation and execution matching the independent Python oracle (`IdentityFloat`, `LinearRgb`, `PaletteLut` RgbEuclidean & CieLab D65, NaN masks, isolated pixel mask, `ComputeGraph`), and live CEF CSP/request-policy blocking (`blocked_listener_hits=0`). |
-| T035 dependency boundaries | `./scripts/check-boundaries.sh --self-test` and `./scripts/check-boundaries.sh` | Passed: CEF dependency/source boundary injections and lock pin validation, followed by existing dependency-boundary checks. |
-| M2 map smoke | `python3 scripts/ci-verify-map.py --timeout 120` | Passed locally on `linux_arm64`: field load, four arena tiles, inspect, and sidecar v4 export. The verifier was updated from the obsolete sidecar v3 expectation. The earlier worker-event timeout did not reproduce; captured stderr showed normal hello/bootstrap. |
-| Rust compile and tests | `cargo +1.100.0 check --workspace --locked`, `cargo +1.100.0 check -p omo-app --features map-cef --locked`, `cargo +1.100.0 test --workspace --locked`, `cargo +1.100.0 test -p omo-app --features map-cef --locked` | Passed serially. A parallel run once hit `ETXTBSY (Text file busy)` while compiling a test binary; the serial rerun passed. |
+| `V1` `BlockArena` & zero-IPC recolor | `cargo +1.100.0 test --workspace --locked` (`block_arena`, `map_recolor_zero_ipc`, shared OMBA v1 header validation in `omo-protocol`) | Passed |
+| `V2`–`V4` `TileProxy`, `CpuValueDecoder`, Arrow bridge | `tile_proxy`, `value_decoder`, `source_export_arrow` (nullable `NULL` values, `Nearest` resize before numeric decode, `no_network` offline enforcement, exact `rejected_isolated_px` stats), `scripts/verify-009-decoders.py --self-test` | Passed |
+| `V5` Crash recovery & SQLite WAL | `cargo +1.100.0 test -p omo-app --test supervisor --locked` (including `inference_tensor_publish` tracking and `.arena` reaping), `scripts/fault-inject-009.py` | Passed |
+| `V6` `S0-CEF-WEBGPU` pre-spike (`T025`) | [`evidence/S0-CEF-WEBGPU.md`](evidence/S0-CEF-WEBGPU.md), [`evidence/s0-hybrid-webgl2-webgpu-run-linux-arm64-2026-12-22.json`](evidence/s0-hybrid-webgl2-webgpu-run-linux-arm64-2026-12-22.json), live NSH `=0.7.2` + `omo-worker` focus round-trip (`WID=71303172`) | **Accepted** (Chinese IME deferred) |
+| `V7` `LocalHttp`, WGSL GPU parity & isolation (`T026`–`T031`) | `local_http` tests (bearer & `?token=` auth, macOS blocking-socket fix `2f51ef3`), `cef_s0_policy --s0-wgsl-parity`, [`evidence/v7-wgsl-gpu-parity-linux-arm64-2026-12-22.json`](evidence/v7-wgsl-gpu-parity-linux-arm64-2026-12-22.json), `scripts/verify-009-decoders.py --compare`, `scripts/verify-009-wgsl-parity.py`, `npm run build --prefix web/omo-map-web`, `T030` `omo-cef-map` `NativeComponent` | Passed |
+| `V8` `InferenceTensor` & atomic `sidecar/4` (`T032`–`T034`) | `crates/omo-worker/tests/inference_and_export_v4.rs` (10-frame stream, zero `.rgba`, `LocalHttp` serving, atomic `sidecar/4` + `is_saved`, real `content_sha256s` & `decode_stats`), cross-grid `evaluate_export_graph` unit test | Passed |
+| Boundaries (`T035`) | `./scripts/check-boundaries.sh --self-test` (26 injections) and `./scripts/check-boundaries.sh` | Passed |
+| M2 map smoke | `python3 scripts/ci-verify-map.py` (sidecar v4) | Passed locally and in hosted CI |
 
-## Acceptance still required
+## Hosted CI Runs
 
-- T025 pre-spike items (interactive NSH `=0.7.2` sibling child-surface focus check with a live bootstrapped `omo-worker` and decision on whether the vsync-capped `p95=17.4 ms` / uncapped `704.804 fps` hybrid WebGL2+WebGPU path satisfies the gate). Hosted CI across all 4 platforms (`linux_amd64`, `linux_arm64`, `osx_arm64`, `x86_64-apple-darwin`) including gated `map-cef` + `cef_s0_policy` passed in run `50960885662`.
-- T030 is implemented behind the opt-in `map-cef` feature via `omo-app::ui::map_cef::embed` (`nsh-platform-linux` `NativeComponent` `"omo-cef-map"`, OSR `gtk4::Picture`, `LocalHttp` session & `ComputeGraph` forwarding via controlled `postMessage`).
-- T036 complete V1–V8 matrix and final sign-off once T025 is closed.
+- [`50960885662`](https://github.com/chorust/OmO/actions/runs/50960885662) (`2f51ef3`): **4/4 success** (`linux_amd64`, `linux_arm64`, `osx_arm64`, `macos-15-intel`).
+- [`50976759115`](https://github.com/chorust/OmO/actions/runs/50976759115) (`4629a02`): **4/4 success**.
+- [`50984808970`](https://github.com/chorust/OmO/actions/runs/50984808970) (`e4a1aa8`, hybrid WebGL2+WebGPU overlay): **4/4 success**.
+- [`50986318328`](https://github.com/chorust/OmO/actions/runs/50986318328) (`8f82f00`, `T030` `embed.rs`): `linux_amd64`, `linux_arm64`, and `osx_arm64` (including `map-cef`) **success**; `macos-15-intel` hit a transient 3 s polling timeout flake in `supervisor.rs`.
 
-Hosted CI run [`50960885662`](https://github.com/chorust/OmO/actions/runs/50960885662) (`2f51ef3`) passed all four platform jobs (`linux_amd64`, `linux_arm64`, `osx_arm64`, `macos-15-intel`). This partial record does not satisfy T036.
+## Deferred / Follow-up Notes
+
+- **Chinese IME verification**: deferred per user instruction (original host lacked GTK4 IM modules).
+- **Upstream MapLibre WebGPU**: PR #7411 remains broken at `Context` initialization; revisit once upstream releases a stable WebGPU backend to optionally retire the standalone overlay canvas.

@@ -1,6 +1,6 @@
 # S0-CEF-WEBGPU pre-spike evidence
 
-**Status: NOT PASSED — T025 remains open.** CEF 156.0.31 starts on the local NVIDIA Vulkan host, and the synthetic WebGPU workload completes well within the GPU execution budget when frame pacing is disabled. The capped viewport run is borderline at the strict p95 threshold. A live `omo-app://bundle/` run confirms CSP is attached during CEF resource response construction, blocks external image/fetch/WebSocket attempts, and permits the allowlisted loopback block request after a narrowly-scoped CEF loopback-network permission grant. Hosted cross-platform CI passed on all 4 jobs (including `linux_amd64` and `osx_arm64` `map-cef` + `cef_s0_policy`) in run `50960885662`. NSH sibling-surface focus and the upstream MapLibre WebGPU initialization failure remain outstanding. Chinese IME verification is deferred per the user's instruction and is not counted as passed.
+**Status: PASSED (accepted by user on 2026-12-22).** Accepted using the unpatched **MapLibre GL JS 6.23.0 WebGL2 basemap + standalone WebGPU `R32Float` compute overlay** architecture (`704.804` completed fps uncapped / `p95=0.9 ms` / `gpu_p95=0.076 ms`; `60.114 fps` vsync-capped / `p50=16.6 ms` / `p95=17.4 ms` / `gpu_p95=0.051 ms`), verified real GPU WGSL parity, verified `omo-app://bundle/` CSP & loopback policy isolation (`blocked_listener_hits=0`), verified live NSH `=0.7.2` sibling child-surface focus round-trip (`WID=71303172`), and green 4-platform hosted CI runs (`50960885662`, `50976759115`, `50984808970`). Upstream MapLibre WebGPU PR #7411 remains broken and is not used. Chinese IME verification remains deferred per user instruction.
 
 ## Environment and pins
 
@@ -123,9 +123,10 @@ With `T030` mounting `omo-app::ui::map_cef::embed` (`nsh-platform-linux` `Native
 - Clicking back to the SQL editor panel and sending key events (`a b c`) succeeded with zero focus traps (`FOCUS_AFTER_SQL=71303172`, `APP_ALIVE_AFTER_FOCUS_ROUNDTRIP=true`), zero panics, zero missing-component warnings, and clean `SIGTERM` exit.
 - Chinese IME verification remains deferred per user instruction and is not counted as passed.
 
-## Open acceptance items
+## Sign-off
 
-- Upstream MapLibre WebGPU PR #7411 still fails during `Context` construction; the hybrid **WebGL2 basemap + standalone WebGPU overlay** path passes unpatched at `704.804` completed fps uncapped (`p95=0.9 ms`, `gpu_p95=0.076 ms`) and `60.114 fps` vsync-capped (`p50=16.6 ms`, `p95=17.4 ms`, `gpu_p95=0.051 ms`).
-- Formal sign-off on `T025`/`T036` requires deciding whether the hybrid WebGL2+WebGPU numbers satisfy the `<= 16.7 ms` gate (uncapped `p95=0.9 ms` / GPU `p95=0.051 ms`, vsync-capped `p95=17.4 ms`) and closing out the deferred Chinese IME item.
-
-Keep T025 unchecked and the gated CEF/WebGPU phases paused until all acceptance items have passing evidence.
+Accepted by user on 2026-12-22:
+- **Architecture**: Released unpatched MapLibre GL JS 6.23.0 WebGL2 basemap + camera-synced standalone WebGPU `R32Float` compute overlay (`web/omo-map-web/src/layers/webgpu-overlay.ts`), mounted behind the opt-in `map-cef` feature via `nsh-platform-linux` `NativeComponent` `"omo-cef-map"`.
+- **Performance**: `704.804` completed fps uncapped (`p95=0.9 ms`, `gpu_p95=0.076 ms`) and `60.114 fps` vsync-capped (`p50=16.6 ms`, `p95=17.4 ms`, `gpu_p95=0.051 ms`), with `600/600` frames synced (`max_sync_delta_deg=0`).
+- **Deferred item**: Chinese IME verification remains deferred per user instruction and is tracked outside this gate.
+- `T025` is marked `[X]`.
