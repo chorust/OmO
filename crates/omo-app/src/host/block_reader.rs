@@ -8,13 +8,14 @@ use std::{
 };
 
 use memmap2::Mmap;
-use omo_protocol::data_source::{BlockPixelFormat, BlockTransport, NumericBlockRef};
+use omo_protocol::data_source::{
+    BlockPixelFormat, BlockTransport, NumericBlockRef, OMBA_HEADER_LEN, OmbaHeaderError,
+    validate_omba_header,
+};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-const HEADER_LEN: u64 = 64;
-const HEADER_MAGIC: &[u8; 4] = b"OMBA";
-const HEADER_VERSION: u16 = 1;
+const HEADER_LEN: u64 = OMBA_HEADER_LEN;
 
 #[derive(Debug, Error)]
 pub enum BlockReaderError {
@@ -74,9 +75,12 @@ impl BlockReader {
             usize::try_from(*offset).map_err(|_| BlockReaderError::InvalidBounds)?;
         let payload_end = usize::try_from(end).map_err(|_| BlockReaderError::InvalidBounds)?;
         let header = &map[header_start..payload_start];
-        validate_header(header, block, *byte_len)?;
+        validate_omba_header(header, &block.block_id, *byte_len).map_err(|err| match err {
+            OmbaHeaderError::InvalidHeader(reason) => BlockReaderError::InvalidHeader(reason),
+            OmbaHeaderError::BlockIdMismatch => BlockReaderError::BlockIdMismatch,
+        })?;
         let payload = &map[payload_start..payload_end];
-        let digest = lower_hex(&Sha256::digest(payload));
+        let digest = format!("{:x}", Sha256::digest(payload));
         if digest != block.content_sha256 {
             return Err(BlockReaderError::DigestMismatch);
         }
@@ -117,53 +121,6 @@ impl BlockReader {
     }
 }
 
-fn validate_header(
-    header: &[u8],
-    block: &NumericBlockRef,
-    byte_len: u64,
-) -> Result<(), BlockReaderError> {
-    if header.len() != HEADER_LEN as usize {
-        return Err(BlockReaderError::InvalidBounds);
-    }
-    if &header[0..4] != HEADER_MAGIC {
-        return Err(BlockReaderError::InvalidHeader("magic"));
-    }
-    if u16::from_le_bytes([header[4], header[5]]) != HEADER_VERSION {
-        return Err(BlockReaderError::InvalidHeader("version"));
-    }
-    if u16::from_le_bytes([header[6], header[7]]) != 0 {
-        return Err(BlockReaderError::InvalidHeader("flags"));
-    }
-    if header[24..64].iter().any(|byte| *byte != 0) {
-        return Err(BlockReaderError::InvalidHeader("reserved bytes"));
-    }
-    let expected_id_hash = block_id_hash(&block.block_id);
-    let actual_id_hash = u64::from_le_bytes(header[8..16].try_into().unwrap());
-    if actual_id_hash != expected_id_hash {
-        return Err(BlockReaderError::BlockIdMismatch);
-    }
-    let header_len = u64::from_le_bytes(header[16..24].try_into().unwrap());
-    if header_len != byte_len {
-        return Err(BlockReaderError::InvalidHeader("payload length"));
-    }
-    Ok(())
-}
-
-fn block_id_hash(block_id: &str) -> u64 {
-    let digest = Sha256::digest(block_id.as_bytes());
-    u64::from_le_bytes(digest[..8].try_into().unwrap())
-}
-
-fn lower_hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        out.push(DIGITS[(byte >> 4) as usize] as char);
-        out.push(DIGITS[(byte & 0x0f) as usize] as char);
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use std::{fs::OpenOptions, io::Write};
@@ -176,16 +133,11 @@ mod tests {
     };
     use sha2::{Digest, Sha256};
 
-    use super::{BlockReader, BlockReaderError, HEADER_LEN, lower_hex};
+    use super::{BlockReader, BlockReaderError, HEADER_LEN};
+    use omo_protocol::data_source::encode_omba_header;
 
     fn make_block(path: &Path, id: &str, bytes: &[u8]) -> NumericBlockRef {
-        let mut header = [0u8; 64];
-        header[..4].copy_from_slice(b"OMBA");
-        header[4..6].copy_from_slice(&1u16.to_le_bytes());
-        let digest = Sha256::digest(id.as_bytes());
-        header[8..16]
-            .copy_from_slice(&u64::from_le_bytes(digest[..8].try_into().unwrap()).to_le_bytes());
-        header[16..24].copy_from_slice(&(bytes.len() as u64).to_le_bytes());
+        let header = encode_omba_header(id, bytes.len() as u64);
         let mut file = OpenOptions::new()
             .create(true)
             .append(true)
@@ -220,7 +172,7 @@ mod tests {
                 offset: start + HEADER_LEN,
                 byte_len: bytes.len() as u64,
             },
-            content_sha256: lower_hex(&Sha256::digest(bytes)),
+            content_sha256: format!("{:x}", Sha256::digest(bytes)),
         }
     }
 

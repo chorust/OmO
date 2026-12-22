@@ -18,6 +18,7 @@ use omo_protocol::{
     },
 };
 use serde_json::{Value, json};
+use sha2::Digest;
 use thiserror::Error;
 use tiny_skia::{
     FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, PixmapPaint, Rect as SkRect, Stroke,
@@ -97,6 +98,10 @@ pub struct Composed {
     pub bbox_wgs84: [f64; 4],
     /// The layer manifest recorded in the sidecar, bottom to top.
     pub layers: Vec<Value>,
+    /// Lowercase SHA-256 of the rendered forecast field's little-endian `f32` values, if any.
+    pub forecast_content_sha256: Option<String>,
+    /// `DecodeStats`-compatible counts for the rendered forecast field, if any.
+    pub forecast_decode_stats: Option<Value>,
 }
 
 fn shows_forecast(req: &MapExportRequest) -> bool {
@@ -610,16 +615,35 @@ pub fn compose(
             MUTED,
         );
     }
+    let forecast_content_sha256 = field.filter(|_| shows_forecast(req)).map(|f| {
+        let mut hasher = sha2::Sha256::new();
+        for value in f.values.as_slice() {
+            hasher.update(value.to_le_bytes());
+        }
+        format!("{:x}", hasher.finalize())
+    });
+    let forecast_decode_stats = field.filter(|_| shows_forecast(req)).map(|f| {
+        let total_px = f.values.as_slice().len() as u64;
+        json!({
+            "total_px": total_px,
+            "valid_px": f.stats.valid_count,
+            "rejected_dist_px": 0u64,
+            "rejected_isolated_px": 0u64,
+            "alpha_zero_px": 0u64,
+        })
+    });
     check()?;
     Ok(Composed {
         png: encode_png(&canvas)?,
         bbox_wgs84: bbox_wgs84(&req.viewport),
         layout,
         layers: manifest,
+        forecast_content_sha256,
+        forecast_decode_stats,
     })
 }
 
-/// The `omo-export-sidecar/3` document for a committed composite. `file_name` is the PNG's
+/// The `omo-export-sidecar/4` document for a committed composite. `file_name` is the PNG's
 /// file name, `engine` the worker's engine/extension versions.
 pub fn build_sidecar(
     req: &MapExportRequest,
@@ -661,8 +685,82 @@ pub fn build_sidecar(
         })
     });
     let vp = &req.viewport;
+    let sources = composed
+        .layers
+        .iter()
+        .filter_map(|layer| {
+            let object = layer.as_object()?;
+            let source_id = object.get("id")?.as_str()?;
+            let kind = object.get("kind")?.clone();
+            let provenance = object
+                .get("value_provenance")
+                .cloned()
+                .unwrap_or_else(|| json!(ValueProvenance::DisplayOnly));
+            let is_forecast = object.get("kind").and_then(Value::as_str) == Some("forecast_field");
+            let content_sha256s = object
+                .get("sha256")
+                .and_then(Value::as_str)
+                .map(|sha| vec![sha.to_owned()])
+                .or_else(|| {
+                    is_forecast
+                        .then(|| {
+                            composed
+                                .forecast_content_sha256
+                                .as_ref()
+                                .map(|sha| vec![sha.clone()])
+                        })
+                        .flatten()
+                })
+                .unwrap_or_default();
+            let source_hash = object
+                .get("sha256")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .or_else(|| {
+                    is_forecast
+                        .then(|| composed.forecast_content_sha256.clone())
+                        .flatten()
+                })
+                .unwrap_or_else(|| {
+                    // This is a stable manifest hash, not a content digest. Raw content hashes
+                    // are supplied separately when the layer exposes them.
+                    format!(
+                        "{:x}",
+                        sha2::Sha256::digest(serde_json::to_vec(object).unwrap_or_default())
+                    )
+                });
+            let decode_stats = if is_forecast {
+                composed
+                    .forecast_decode_stats
+                    .clone()
+                    .unwrap_or_else(|| json!({}))
+            } else {
+                json!({})
+            };
+            Some(json!({
+                "source_id": source_id,
+                "source_hash": source_hash,
+                "kind": kind,
+                "provenance": provenance,
+                "decoder": if is_forecast {
+                    json!({"kind":"identity_float","dtype":"f32","scale":1.0,"offset":0.0})
+                } else {
+                    json!({"kind":"display_only"})
+                },
+                "content_sha256s": content_sha256s,
+                "decode_stats": decode_stats,
+            }))
+        })
+        .collect::<Vec<_>>();
+    let propagated_provenance = req
+        .layers
+        .iter()
+        .filter(|layer| layer.kind == ExportLayerKind::ForecastField)
+        .map(|layer| provenance(layer.kind))
+        .max()
+        .unwrap_or(ValueProvenance::DisplayOnly);
     json!({
-        "schema": omo_protocol::export::SIDECAR_SCHEMA_V3,
+        "schema": omo_protocol::export::SIDECAR_SCHEMA_V4,
         "exported_at_utc": exported_at_utc,
         "data": {
             "file": file_name,
@@ -688,8 +786,85 @@ pub fn build_sidecar(
         },
         "color_scale": color_scale,
         "layers": composed.layers,
+        "sources": sources,
+        "compute_graph": Value::Null,
+        "propagated_provenance": propagated_provenance,
         "attribution": req.attribution,
     })
+}
+
+/// V4 sidecar builder used by graph-aware exports. The legacy helper remains available to
+/// callers that export the settled map snapshot without a compute graph.
+pub fn build_sidecar_with_compute_graph(
+    req: &MapExportRequest,
+    composed: &Composed,
+    png_sha256: &str,
+    file_name: &str,
+    engine: Value,
+    exported_at_utc: &str,
+    compute_graph: Option<Value>,
+    propagated_provenance: Option<ValueProvenance>,
+) -> Value {
+    build_sidecar_with_sources(
+        req,
+        composed,
+        png_sha256,
+        file_name,
+        engine,
+        exported_at_utc,
+        compute_graph,
+        propagated_provenance,
+        None,
+    )
+}
+
+/// V4 sidecar builder recording explicit per-source digests and decode statistics.
+#[allow(clippy::too_many_arguments)]
+pub fn build_sidecar_with_sources(
+    req: &MapExportRequest,
+    composed: &Composed,
+    png_sha256: &str,
+    file_name: &str,
+    engine: Value,
+    exported_at_utc: &str,
+    compute_graph: Option<Value>,
+    propagated_provenance: Option<ValueProvenance>,
+    source_overrides: Option<&[Value]>,
+) -> Value {
+    let mut sidecar = build_sidecar(
+        req,
+        composed,
+        png_sha256,
+        file_name,
+        engine,
+        exported_at_utc,
+    );
+    sidecar["compute_graph"] = compute_graph.unwrap_or(Value::Null);
+    if let Some(provenance) = propagated_provenance {
+        sidecar["propagated_provenance"] = json!(provenance);
+    }
+    if let Some(overrides) = source_overrides {
+        let mut merged: Vec<Value> = overrides.to_vec();
+        if let Some(existing) = sidecar["sources"].as_array() {
+            for entry in existing {
+                let id = entry.get("source_id").and_then(Value::as_str);
+                let is_forecast =
+                    entry.get("kind").and_then(Value::as_str) == Some("forecast_field");
+                if is_forecast {
+                    continue;
+                }
+                if !id.is_some_and(|source_id| {
+                    merged.iter().any(|item| {
+                        item.get("source_id").and_then(Value::as_str) == Some(source_id)
+                    })
+                }) {
+                    merged.push(entry.clone());
+                }
+            }
+        }
+        sidecar["sources"] = Value::Array(merged);
+    }
+    sidecar
 }
 
 #[cfg(test)]

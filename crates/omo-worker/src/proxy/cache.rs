@@ -137,28 +137,35 @@ impl TileCache {
             params![key.source_hash, key.z, key.x, key.y, content_type, bytes, byte_len, etag, expires_at, now],
         )?;
 
-        let target = (self.max_cache_bytes / 100) * 85 + (self.max_cache_bytes % 100) * 85 / 100;
-        loop {
-            let total: i64 = transaction.query_row(
-                "SELECT COALESCE(SUM(byte_len), 0) FROM tiles",
-                [],
-                |row| row.get(0),
-            )?;
-            if u64::try_from(total).unwrap_or(0) <= target {
-                break;
+        let total: i64 =
+            transaction.query_row("SELECT COALESCE(SUM(byte_len), 0) FROM tiles", [], |row| {
+                row.get(0)
+            })?;
+        if u64::try_from(total).unwrap_or(0) > self.max_cache_bytes {
+            let target =
+                (self.max_cache_bytes / 100) * 85 + (self.max_cache_bytes % 100) * 85 / 100;
+            loop {
+                let current_total: i64 = transaction.query_row(
+                    "SELECT COALESCE(SUM(byte_len), 0) FROM tiles",
+                    [],
+                    |row| row.get(0),
+                )?;
+                if u64::try_from(current_total).unwrap_or(0) <= target {
+                    break;
+                }
+                let oldest: Option<(String, i64, i64, i64)> = transaction.query_row(
+                    "SELECT source_hash, z, x, y FROM tiles ORDER BY last_used_at ASC, source_hash, z, x, y LIMIT 1",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                ).optional()?;
+                let Some((source_hash, z, x, y)) = oldest else {
+                    break;
+                };
+                transaction.execute(
+                    "DELETE FROM tiles WHERE source_hash = ?1 AND z = ?2 AND x = ?3 AND y = ?4",
+                    params![source_hash, z, x, y],
+                )?;
             }
-            let oldest: Option<(String, i64, i64, i64)> = transaction.query_row(
-                "SELECT source_hash, z, x, y FROM tiles ORDER BY last_used_at ASC, source_hash, z, x, y LIMIT 1",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-            ).optional()?;
-            let Some((source_hash, z, x, y)) = oldest else {
-                break;
-            };
-            transaction.execute(
-                "DELETE FROM tiles WHERE source_hash = ?1 AND z = ?2 AND x = ?3 AND y = ?4",
-                params![source_hash, z, x, y],
-            )?;
         }
         transaction.commit()?;
         Ok(())
@@ -281,6 +288,30 @@ mod tests {
         );
         cache.refresh_not_modified(&tile, Some(20)).unwrap();
         assert_eq!(cache.get(&tile).unwrap().unwrap().expires_at, Some(20));
+    }
+
+    #[test]
+    fn evicts_only_after_exceeding_max_cache_bytes_down_to_eighty_five_percent() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cache = TileCache::open_with_max_bytes(dir.path(), 10).unwrap();
+        // 9 bytes is above 85% (8 bytes) but within max_cache_bytes (10 bytes): must not evict.
+        cache
+            .put(&key(1), "x", &[1, 2, 3, 4, 5], None, None)
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        cache.put(&key(2), "x", &[1, 2, 3, 4], None, None).unwrap();
+        assert_eq!(cache.stats().unwrap().byte_len_sum, 9);
+        assert!(cache.get(&key(1)).unwrap().is_some());
+        assert!(cache.get(&key(2)).unwrap().is_some());
+
+        // Touch key(1) so key(2) becomes oldest, then push total over max_cache_bytes (13 > 10).
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        cache.get(&key(1)).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        cache.put(&key(3), "x", &[1, 2, 3, 4], None, None).unwrap();
+        // Evicting key(2) leaves 9 > 8 (85%), so eviction continues until <= 8 bytes.
+        assert!(cache.get(&key(2)).unwrap().is_none());
+        assert!(cache.stats().unwrap().byte_len_sum <= 8);
     }
 
     #[test]

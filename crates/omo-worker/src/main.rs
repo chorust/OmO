@@ -269,7 +269,9 @@ struct EngineBackend {
     stage_reporter: Option<StageReporter>,
     fields: omo_engine::map::FieldCache,
     sources: omo_engine::source::SourceRegistry,
-    tile_proxy: Option<omo_worker::proxy::TileProxy>,
+    tile_proxy: Option<std::sync::Arc<omo_worker::proxy::TileProxy>>,
+    local_http: Option<omo_worker::local_http::LocalHttpServer>,
+    local_http_handle: Option<omo_worker::local_http::LocalHttpHandle>,
     block_arena: Option<omo_engine::block_arena::BlockArenaWriter>,
     block_sequence: u64,
     pmtiles: HashMap<String, CachedPmtiles>,
@@ -319,8 +321,11 @@ impl EngineBackend {
         request_id: u64,
         source_id: &str,
         payloads: Vec<BlockPayload>,
+        transport_kind: omo_protocol::data_source::BlockTransportKind,
     ) -> Result<Value, BackendError> {
-        use omo_protocol::data_source::{BlockAcquireResult, GridGeometry, NumericBlockRef};
+        use omo_protocol::data_source::{
+            BlockAcquireResult, BlockTransport, GridGeometry, NumericBlockRef,
+        };
         const TILE_SIZE: u32 = omo_protocol::map::MAP_TILE_SIZE;
         let arena = self.block_arena.get_or_insert(
             omo_engine::block_arena::BlockArenaWriter::new(
@@ -336,8 +341,8 @@ impl EngineBackend {
             let (transport, content_sha256) = arena
                 .append(&block_id, &payload.bytes)
                 .map_err(|error| BackendError::new(error.to_string()))?;
-            let block = NumericBlockRef {
-                block_id,
+            let arena_block = NumericBlockRef {
+                block_id: block_id.clone(),
                 source_id: source_id.to_owned(),
                 generation: self.generation,
                 provenance: payload.provenance,
@@ -351,18 +356,173 @@ impl EngineBackend {
                 transport,
                 content_sha256,
             };
-            if self.sources.get(source_id).is_ok() {
-                self.sources
-                    .store_block(source_id, block.clone())
+            if let Some(handle) = &self.local_http_handle {
+                handle
+                    .register_block(arena_block.clone())
                     .map_err(|error| BackendError::new(error.to_string()))?;
             }
-            blocks.push(block);
+            if self.sources.get(source_id).is_ok() {
+                self.sources
+                    .store_block(source_id, arena_block.clone())
+                    .map_err(|error| BackendError::new(error.to_string()))?;
+            }
+            let mut returned_block = arena_block;
+            if transport_kind == omo_protocol::data_source::BlockTransportKind::LocalHttp {
+                let Some(handle) = &self.local_http_handle else {
+                    return Err(BackendError::typed(
+                        FailKind::Capability("LocalHttp block transport is not enabled".into()),
+                        "LocalHttp block transport is not enabled",
+                    ));
+                };
+                returned_block.transport = BlockTransport::LocalHttp {
+                    path: handle.block_path(&block_id),
+                    byte_len: match &returned_block.transport {
+                        BlockTransport::ArenaSlice { byte_len, .. } => *byte_len,
+                        BlockTransport::LocalHttp { byte_len, .. } => *byte_len,
+                    },
+                };
+            }
+            blocks.push(returned_block);
         }
         serde_json::to_value(BlockAcquireResult {
             request_id,
             blocks,
             cache_hits: 0,
             cache_misses: 0,
+        })
+        .map_err(|error| BackendError::new(error.to_string()))
+    }
+
+    fn publish_inference_frame(&mut self, body: &Value) -> Result<Value, BackendError> {
+        use omo_protocol::data_source::{
+            BlockPixelFormat, BlockTransport, InferenceTensorPublishRequest,
+            InferenceTensorPublishResult, NumericBlockRef, ValueDecoderSpec,
+        };
+        let request: InferenceTensorPublishRequest =
+            serde_json::from_value(body.clone()).map_err(|error| {
+                BackendError::typed(
+                    FailKind::InvalidArgument(error.to_string()),
+                    "invalid inference_tensor_publish request",
+                )
+            })?;
+        if request.frame_revision == 0
+            || request.width == 0
+            || request.height == 0
+            || request.width > 8192
+            || request.height > 8192
+            || !request.little_endian_f32
+        {
+            return Err(BackendError::typed(
+                FailKind::InvalidArgument(
+                    "inference frame dimensions/revision/endianness are invalid".into(),
+                ),
+                "invalid inference frame",
+            ));
+        }
+        let expected = u64::from(request.width)
+            .checked_mul(u64::from(request.height))
+            .and_then(|pixels| pixels.checked_mul(4))
+            .ok_or_else(|| BackendError::new("inference frame size overflow"))?;
+        const MAX_FRAME_BYTES: u64 = 256 * 1024 * 1024;
+        if expected > MAX_FRAME_BYTES {
+            return Err(BackendError::typed(
+                FailKind::InvalidArgument("inference frame exceeds 256 MiB".into()),
+                "inference frame exceeds 256 MiB",
+            ));
+        }
+        let source = self.sources.get(&request.source_id).map_err(|error| {
+            BackendError::typed(
+                FailKind::InvalidArgument(error.to_string()),
+                "inference source is not registered",
+            )
+        })?;
+        if !matches!(
+            source.spec(),
+            omo_protocol::data_source::DataSourceSpec::InferenceTensor { .. }
+        ) {
+            return Err(BackendError::typed(
+                FailKind::InvalidArgument("frame source is not an InferenceTensor".into()),
+                "frame source is not an InferenceTensor",
+            ));
+        }
+        let path = std::path::Path::new(&request.payload_path);
+        if !path.is_absolute() {
+            return Err(BackendError::typed(
+                FailKind::InvalidArgument("inference payload path must be absolute".into()),
+                "inference payload path must be absolute",
+            ));
+        }
+        let metadata =
+            std::fs::metadata(path).map_err(|error| BackendError::new(error.to_string()))?;
+        if !metadata.is_file() || metadata.len() != expected {
+            return Err(BackendError::typed(
+                FailKind::InvalidArgument(
+                    "inference payload length does not match frame dimensions".into(),
+                ),
+                "inference payload length does not match frame dimensions",
+            ));
+        }
+        let bytes = std::fs::read(path).map_err(|error| BackendError::new(error.to_string()))?;
+        let arena = self.block_arena.get_or_insert(
+            omo_engine::block_arena::BlockArenaWriter::new(
+                self.result_root.parent().unwrap_or(&self.result_root),
+                self.generation,
+            )
+            .map_err(|error| BackendError::new(error.to_string()))?,
+        );
+        self.block_sequence = self.block_sequence.saturating_add(1);
+        let block_id = format!("{}-frame-{}", request.source_id, request.frame_revision);
+        let (transport, content_sha256) = arena
+            .append(&block_id, &bytes)
+            .map_err(|error| BackendError::new(error.to_string()))?;
+        let block = NumericBlockRef {
+            block_id: block_id.clone(),
+            source_id: request.source_id.clone(),
+            generation: self.generation,
+            provenance: omo_protocol::map::ValueProvenance::NativeNumeric,
+            geometry: omo_protocol::data_source::GridGeometry::RegularLonLat {
+                bbox: request.bbox,
+                width: request.width,
+                height: request.height,
+                lat_ascending: true,
+            },
+            pixel_format: BlockPixelFormat::R32Float,
+            decoder: ValueDecoderSpec::IdentityFloat {
+                dtype: omo_protocol::data_source::ScalarDtype::F32,
+                scale: 1.0,
+                offset: 0.0,
+                no_data: None,
+            },
+            transport,
+            content_sha256,
+        };
+        if let Some(handle) = &self.local_http_handle {
+            handle
+                .register_block(block.clone())
+                .map_err(|error| BackendError::new(error.to_string()))?;
+        }
+        self.sources
+            .replace_frame(&request.source_id, block.clone())
+            .map_err(|error| BackendError::new(error.to_string()))?;
+        let mut returned = block;
+        if let Some(handle) = &self.local_http_handle {
+            let byte_len = match returned.transport {
+                BlockTransport::ArenaSlice { byte_len, .. } => byte_len,
+                BlockTransport::LocalHttp { byte_len, .. } => byte_len,
+            };
+            returned.transport = BlockTransport::LocalHttp {
+                path: handle.block_path(&returned.block_id),
+                byte_len,
+            };
+        }
+        serde_json::to_value(InferenceTensorPublishResult {
+            request_id: body
+                .get("request_id")
+                .and_then(Value::as_u64)
+                .unwrap_or_default(),
+            source_id: request.source_id,
+            frame_revision: request.frame_revision,
+            block: returned,
         })
         .map_err(|error| BackendError::new(error.to_string()))
     }
@@ -376,6 +536,14 @@ impl EngineBackend {
         provenance: omo_protocol::map::ValueProvenance,
     ) -> Result<Value, BackendError> {
         use omo_protocol::data_source::{BlockPixelFormat, DataSourceSpec, ValueDecoderSpec};
+        if request.transport == omo_protocol::data_source::BlockTransportKind::LocalHttp
+            && self.local_http_handle.is_none()
+        {
+            return Err(BackendError::typed(
+                FailKind::Capability("LocalHttp block transport is not enabled".into()),
+                "LocalHttp block transport is not enabled",
+            ));
+        }
         let mut payloads = Vec::with_capacity(request.tiles.len());
         match spec {
             DataSourceSpec::WebTile { decoder, .. } => {
@@ -407,11 +575,17 @@ impl EngineBackend {
                     {
                         decoded
                     } else {
+                        let filter = if matches!(decoder, ValueDecoderSpec::DisplayOnly) {
+                            image::imageops::FilterType::Triangle
+                        } else {
+                            // Never linearly interpolate encoded/palette RGB before decoding.
+                            image::imageops::FilterType::Nearest
+                        };
                         image::imageops::resize(
                             &decoded,
                             omo_protocol::map::MAP_TILE_SIZE,
                             omo_protocol::map::MAP_TILE_SIZE,
-                            image::imageops::FilterType::Triangle,
+                            filter,
                         )
                     };
                     payloads.push(BlockPayload {
@@ -530,11 +704,224 @@ impl EngineBackend {
                 ));
             }
         }
-        self.publish_block_payloads(request_id, &request.source_id, payloads)
+        self.publish_block_payloads(request_id, &request.source_id, payloads, request.transport)
+    }
+
+    fn evaluate_export_graph(
+        &mut self,
+        graph: &omo_protocol::compute::ComputeGraph,
+        base_field_id: &str,
+    ) -> Result<(omo_engine::map::CachedField, Vec<Value>), BackendError> {
+        use omo_protocol::compute::{BinaryOp, CompareOp, ComputeNode};
+        use omo_protocol::data_source::DataSourceSpec;
+        let mut base = self.fields.get(base_field_id).cloned().ok_or_else(|| {
+            BackendError::typed(
+                FailKind::InvalidArgument("compute graph base field is not loaded".into()),
+                "compute graph base field is not loaded",
+            )
+        })?;
+        let validation = graph
+            .validate(&self.sources.provenance_map())
+            .map_err(|error| {
+                BackendError::typed(
+                    FailKind::InvalidArgument(error.to_string()),
+                    "export compute graph validation failed",
+                )
+            })?;
+        let length = base.values.as_slice().len();
+        let mut values = std::collections::HashMap::<String, Vec<f32>>::new();
+        let mut source_metadata = Vec::<Value>::new();
+        let mut seen_sources = std::collections::BTreeSet::<String>::new();
+        for node_id in validation.topo_order {
+            let node = graph
+                .nodes
+                .iter()
+                .find(|node| match node {
+                    ComputeNode::Sample { id, .. }
+                    | ComputeNode::Binary { id, .. }
+                    | ComputeNode::Mask { id, .. }
+                    | ComputeNode::Colorize { id, .. } => id == &node_id,
+                })
+                .expect("validated graph node");
+            let output = match node {
+                ComputeNode::Sample {
+                    source_id, interp, ..
+                } => {
+                    if let Some(field) = self.fields.get(source_id).cloned() {
+                        let raw_slice = field.values.as_slice();
+                        let resampled = if raw_slice.len() == length
+                            && field.source_layout == base.source_layout
+                            && field.coverage == base.coverage
+                        {
+                            raw_slice.to_vec()
+                        } else {
+                            resample_values_to_base(&base.values, &field.values, *interp)
+                        };
+                        if seen_sources.insert(source_id.clone()) {
+                            let content_sha = sha256_f32_slice(raw_slice);
+                            let (source_hash, kind, provenance, decoder) = self
+                                .sources
+                                .get(source_id)
+                                .ok()
+                                .map(|source| {
+                                    let desc = source.descriptor();
+                                    (
+                                        desc.source_hash.clone(),
+                                        data_source_kind_label(source.spec()).to_owned(),
+                                        desc.provenance,
+                                        serde_json::to_value(&desc.decoder)
+                                            .unwrap_or_else(|_| serde_json::json!({})),
+                                    )
+                                })
+                                .unwrap_or_else(|| {
+                                    (
+                                        content_sha.clone(),
+                                        "om_field".to_owned(),
+                                        omo_protocol::map::ValueProvenance::NativeNumeric,
+                                        serde_json::json!({"kind":"identity_float","dtype":"f32","scale":1.0,"offset":0.0}),
+                                    )
+                                });
+                            source_metadata.push(serde_json::json!({
+                                "source_id": source_id,
+                                "source_hash": source_hash,
+                                "kind": kind,
+                                "provenance": provenance,
+                                "decoder": decoder,
+                                "content_sha256s": [content_sha],
+                                "decode_stats": {
+                                    "total_px": raw_slice.len() as u64,
+                                    "valid_px": field.stats.valid_count,
+                                    "rejected_dist_px": 0u64,
+                                    "rejected_isolated_px": 0u64,
+                                    "alpha_zero_px": 0u64,
+                                },
+                            }));
+                        }
+                        resampled
+                    } else if let Ok(source) = self.sources.get(source_id) {
+                        match source.spec() {
+                            DataSourceSpec::InferenceTensor { .. } => {
+                                let block = source.blocks().last().cloned().ok_or_else(|| {
+                                    BackendError::typed(
+                                        FailKind::InvalidArgument(format!(
+                                            "inference source `{source_id}` has no published frame"
+                                        )),
+                                        "inference source has no published frame",
+                                    )
+                                })?;
+                                let grid = regular_grid_from_arena_block(&block)?;
+                                let valid_px =
+                                    grid.values.iter().filter(|v| v.is_finite()).count() as u64;
+                                let total_px = grid.values.len() as u64;
+                                let resampled = resample_values_to_base(
+                                    &base.values,
+                                    &omo_engine::map::GridValues::Regular(grid),
+                                    *interp,
+                                );
+                                if seen_sources.insert(source_id.clone()) {
+                                    let desc = source.descriptor();
+                                    source_metadata.push(serde_json::json!({
+                                        "source_id": source_id,
+                                        "source_hash": desc.source_hash,
+                                        "kind": "inference_tensor",
+                                        "provenance": desc.provenance,
+                                        "decoder": serde_json::to_value(&desc.decoder)
+                                            .unwrap_or_else(|_| serde_json::json!({})),
+                                        "content_sha256s": [block.content_sha256],
+                                        "decode_stats": {
+                                            "total_px": total_px,
+                                            "valid_px": valid_px,
+                                            "rejected_dist_px": 0u64,
+                                            "rejected_isolated_px": 0u64,
+                                            "alpha_zero_px": 0u64,
+                                        },
+                                    }));
+                                }
+                                resampled
+                            }
+                            _ => {
+                                return Err(BackendError::typed(
+                                    FailKind::InvalidArgument(format!(
+                                        "compute source `{source_id}` is not a loaded numeric field or published inference tensor"
+                                    )),
+                                    "compute source is not loaded",
+                                ));
+                            }
+                        }
+                    } else {
+                        return Err(BackendError::typed(
+                            FailKind::InvalidArgument(format!(
+                                "compute source `{source_id}` is not a loaded numeric field"
+                            )),
+                            "compute source is not loaded",
+                        ));
+                    }
+                }
+                ComputeNode::Binary { func, lhs, rhs, .. } => {
+                    let left = values.get(lhs).expect("validated graph input");
+                    let right = values.get(rhs).expect("validated graph input");
+                    left.iter()
+                        .zip(right)
+                        .map(|(a, b)| {
+                            if !a.is_finite() || !b.is_finite() {
+                                return f32::NAN;
+                            }
+                            match func {
+                                BinaryOp::Add => *a + *b,
+                                BinaryOp::Sub => *a - *b,
+                                BinaryOp::Mul => *a * *b,
+                                BinaryOp::Div => {
+                                    if *b == 0.0 {
+                                        f32::NAN
+                                    } else {
+                                        *a / *b
+                                    }
+                                }
+                                BinaryOp::Hypot => a.hypot(*b),
+                                BinaryOp::Min => a.min(*b),
+                                BinaryOp::Max => a.max(*b),
+                            }
+                        })
+                        .collect()
+                }
+                ComputeNode::Mask {
+                    input,
+                    condition,
+                    threshold,
+                    ..
+                } => values
+                    .get(input)
+                    .expect("validated graph input")
+                    .iter()
+                    .map(|value| {
+                        let keep = value.is_finite()
+                            && match condition {
+                                CompareOp::Gt => *value > *threshold,
+                                CompareOp::Ge => *value >= *threshold,
+                                CompareOp::Lt => *value < *threshold,
+                                CompareOp::Le => *value <= *threshold,
+                                CompareOp::Eq => *value == *threshold,
+                                CompareOp::Ne => *value != *threshold,
+                            };
+                        if keep { *value } else { f32::NAN }
+                    })
+                    .collect(),
+                ComputeNode::Colorize { input, .. } => {
+                    values.get(input).expect("validated graph input").clone()
+                }
+            };
+            values.insert(node_id, output);
+        }
+        let output = values
+            .remove(&graph.output_node)
+            .expect("validated graph output");
+        base.values.as_mut_slice().copy_from_slice(&output);
+        base.stats = omo_engine::map::field::compute_stats(&output, &base.unit);
+        Ok((base, source_metadata))
     }
 
     /// `export` with a `map_export` snapshot: render the composite PNG synchronously from the
-    /// worker-resident field and mounted archives, then publish it with its `/3` sidecar.
+    /// worker-resident field and mounted archives, then publish it with its `/4` sidecar.
     fn export_map_png(&mut self, body: &Value) -> Result<Value, BackendError> {
         use omo_engine::map::compose_export::{self, ComposeError};
         use omo_protocol::map::{ExportLayerKind, MapExportRequest};
@@ -565,6 +952,31 @@ impl EngineBackend {
                 .ok_or("map_export snapshot is required")?,
         )
         .map_err(|e| e.to_string())?;
+        let (compute_graph_value, graph_provenance) = if let Some(graph_value) =
+            body.get("compute_graph")
+        {
+            let graph: omo_protocol::compute::ComputeGraph =
+                serde_json::from_value(graph_value.clone()).map_err(|error| {
+                    BackendError::typed(
+                        FailKind::InvalidArgument(error.to_string()),
+                        "invalid export compute graph",
+                    )
+                })?;
+            let validation = graph
+                .validate(&self.sources.provenance_map())
+                .map_err(|error| {
+                    BackendError::typed(
+                        FailKind::InvalidArgument(error.to_string()),
+                        "export compute graph validation failed",
+                    )
+                })?;
+            (
+                Some(graph_value.clone()),
+                Some(validation.output_provenance),
+            )
+        } else {
+            (None, None)
+        };
         // Fail before any file is staged when the target would need confirmation.
         if (target.exists() || omo_engine::export::sidecar_path(&target).exists()) && !confirmed {
             return Err(BackendError::new(
@@ -593,10 +1005,30 @@ impl EngineBackend {
         self.report_stage("rendering");
         let cancel = std::sync::Arc::clone(&self.series_cancel);
         let field_id = req.field_id.clone();
-        let field = match field_id.as_deref() {
-            Some(id) => self.fields.get(id),
-            None => None,
-        };
+        let (evaluated_field, source_overrides) =
+            match (compute_graph_value.as_ref(), field_id.as_deref()) {
+                (Some(graph_value), Some(base_field_id)) => {
+                    let graph: omo_protocol::compute::ComputeGraph =
+                        serde_json::from_value(graph_value.clone()).map_err(|error| {
+                            BackendError::typed(
+                                FailKind::InvalidArgument(error.to_string()),
+                                "invalid export compute graph",
+                            )
+                        })?;
+                    let (field, sources) = self.evaluate_export_graph(&graph, base_field_id)?;
+                    (Some(field), Some(sources))
+                }
+                (Some(_), None) => {
+                    return Err(BackendError::typed(
+                        FailKind::InvalidArgument("compute graph export requires field_id".into()),
+                        "compute graph export requires field_id",
+                    ));
+                }
+                _ => (None, None),
+            };
+        let field = evaluated_field
+            .as_ref()
+            .or_else(|| field_id.as_deref().and_then(|id| self.fields.get(id)));
         let composed = compose_export::compose(&req, field, &archives, &mut || {
             cancel.check().map_err(|_| ComposeError::Cancelled)
         })
@@ -623,13 +1055,16 @@ impl EngineBackend {
             &target,
             &composed.png,
             |sha| {
-                compose_export::build_sidecar(
+                compose_export::build_sidecar_with_sources(
                     &req,
                     &composed,
                     sha,
                     &file_name,
                     engine,
                     &exported_at,
+                    compute_graph_value.clone(),
+                    graph_provenance,
+                    source_overrides.as_deref(),
                 )
             },
             confirmed,
@@ -661,9 +1096,20 @@ impl EngineBackend {
 
 impl WorkerBackend for EngineBackend {
     fn set_generation(&mut self, generation: u64) {
+        self.local_http = None;
+        self.local_http_handle = None;
         self.generation = generation;
         self.block_arena = None;
         self.block_sequence = 0;
+    }
+
+    fn ready_metadata(&self) -> Value {
+        self.local_http.as_ref().map_or(Value::Null, |server| {
+            serde_json::json!({
+                "base_url": server.metadata().base_url.clone(),
+                "token": server.metadata().token.clone(),
+            })
+        })
     }
 
     fn set_stage_reporter(&mut self, reporter: Option<StageReporter>) {
@@ -675,10 +1121,11 @@ impl WorkerBackend for EngineBackend {
             serde_json::from_value(config.clone()).map_err(|e| e.to_string())?;
         self.archive_catalog = Some(load_archive_catalog()?);
         self.result_root = config.data_dir.join("results");
-        let offline = std::env::var("OMO_OFFLINE")
-            .ok()
-            .is_some_and(|value| value == "1" || value.eq_ignore_ascii_case("true"));
-        self.tile_proxy = Some(
+        let offline = config.no_network
+            || std::env::var("OMO_OFFLINE")
+                .ok()
+                .is_some_and(|value| value == "1" || value.eq_ignore_ascii_case("true"));
+        let tile_proxy = std::sync::Arc::new(
             omo_worker::proxy::TileProxy::open(
                 &config.data_dir,
                 offline,
@@ -686,6 +1133,13 @@ impl WorkerBackend for EngineBackend {
             )
             .map_err(|error| error.to_string())?,
         );
+        self.tile_proxy = Some(std::sync::Arc::clone(&tile_proxy));
+        if config.local_http_enabled {
+            let (server, handle) = omo_worker::local_http::LocalHttpServer::bind(tile_proxy)
+                .map_err(|error| error.to_string())?;
+            self.local_http = Some(server);
+            self.local_http_handle = Some(handle);
+        }
         self.bootstrap_config = Some(config.clone());
         let mut conn = open_bootstrapped(config.clone()).map_err(|e| e.to_string())?;
         let recovered = omo_engine::snapshot::recover_snapshot_staging(&config.data_dir)
@@ -1256,6 +1710,10 @@ impl WorkerBackend for EngineBackend {
 
     /// `source_register` validates a source specification before storing its worker-local
     /// descriptor. Credentials are only resolved by the proxy and never echoed in responses.
+    fn publish_inference_frame(&mut self, body: &Value) -> Result<Value, BackendError> {
+        EngineBackend::publish_inference_frame(self, body)
+    }
+
     fn source_register(&mut self, body: &Value) -> Result<Value, BackendError> {
         use omo_protocol::data_source::{
             DataSourceSpec, SourceRegisterRequest, SourceRegisterResult,
@@ -1328,6 +1786,7 @@ impl WorkerBackend for EngineBackend {
             }
             _ => {}
         }
+        let source_spec = request.spec.clone();
         let descriptor = self
             .sources
             .register(request.source_id, request.spec)
@@ -1337,6 +1796,9 @@ impl WorkerBackend for EngineBackend {
                     "source registration failed",
                 )
             })?;
+        if let Some(handle) = &self.local_http_handle {
+            handle.register_source(descriptor.clone(), source_spec);
+        }
         serde_json::to_value(SourceRegisterResult {
             request_id: body
                 .get("request_id")
@@ -1364,14 +1826,23 @@ impl WorkerBackend for EngineBackend {
                     "compute graph validation failed",
                 )
             })?;
-        serde_json::to_value(validation).map_err(|error| BackendError::new(error.to_string()))
+        let request_id = body
+            .get("request_id")
+            .and_then(Value::as_u64)
+            .unwrap_or_default();
+        Ok(serde_json::json!({
+            "request_id": request_id,
+            "valid": validation.valid,
+            "output_provenance": validation.output_provenance,
+            "topo_order": validation.topo_order,
+        }))
     }
 
     fn source_export_arrow(&mut self, body: &Value) -> Result<Value, BackendError> {
         use omo_engine::map::raster::PixelSampler;
         use omo_engine::source::{
             arrow_export::write_source_export_arrow,
-            decoder::{self, DecoderInput},
+            decoder::{self, DecoderInput, PixelDecodeStatus},
         };
         use omo_protocol::{
             data_source::{
@@ -1544,11 +2015,12 @@ impl WorkerBackend for EngineBackend {
             {
                 rgba
             } else {
+                // Never linearly interpolate encoded/palette RGB prior to value decoding.
                 image::imageops::resize(
                     &rgba,
                     omo_protocol::map::MAP_TILE_SIZE,
                     omo_protocol::map::MAP_TILE_SIZE,
-                    image::imageops::FilterType::Triangle,
+                    image::imageops::FilterType::Nearest,
                 )
             };
             let decoded_values = if sampler.is_none() {
@@ -1558,9 +2030,9 @@ impl WorkerBackend for EngineBackend {
                     _ => unreachable!(),
                 };
                 let pixels = rgba.pixels().map(|p| p.0).collect::<Vec<_>>();
-                let decoded = decoder::decode(
+                let (decoded, statuses) = decoder::decode_classified(
                     decoder,
-                    DecoderInput::Rgba8(pixels.clone()),
+                    DecoderInput::Rgba8(pixels),
                     omo_protocol::map::MAP_TILE_SIZE as usize,
                     omo_protocol::map::MAP_TILE_SIZE as usize,
                 )
@@ -1570,7 +2042,7 @@ impl WorkerBackend for EngineBackend {
                         "source tile decoder rejected the input",
                     )
                 })?;
-                Some((pixels, decoded.values))
+                Some((decoded.values, statuses))
             } else {
                 None
             };
@@ -1593,30 +2065,27 @@ impl WorkerBackend for EngineBackend {
                         decoded_values
                             .as_ref()
                             .expect("raster values were decoded")
-                            .1[index]
+                            .0[index]
                     };
-                    if let Some((pixels, _)) = decoded_values.as_ref() {
-                        if pixels[index][3] == 0 {
-                            stats.alpha_zero_px = stats.alpha_zero_px.saturating_add(1);
-                        }
-                    }
-                    if value.is_finite() {
-                        stats.valid_px = stats.valid_px.saturating_add(1);
-                    } else if decoded_values
-                        .as_ref()
-                        .is_some_and(|(pixels, _)| pixels[index][3] != 0)
-                        && matches!(
-                            &spec,
-                            DataSourceSpec::WebTile {
-                                decoder: omo_protocol::data_source::ValueDecoderSpec::PaletteLut { .. },
-                                ..
-                            } | DataSourceSpec::LocalPmtiles {
-                                decoder: omo_protocol::data_source::ValueDecoderSpec::PaletteLut { .. },
-                                ..
+                    if let Some((_, statuses)) = decoded_values.as_ref() {
+                        match statuses[index] {
+                            PixelDecodeStatus::Valid => {
+                                stats.valid_px = stats.valid_px.saturating_add(1);
                             }
-                        )
-                    {
-                        stats.rejected_dist_px = stats.rejected_dist_px.saturating_add(1);
+                            PixelDecodeStatus::AlphaZero => {
+                                stats.alpha_zero_px = stats.alpha_zero_px.saturating_add(1);
+                            }
+                            PixelDecodeStatus::RejectedDist => {
+                                stats.rejected_dist_px = stats.rejected_dist_px.saturating_add(1);
+                            }
+                            PixelDecodeStatus::RejectedIsolated => {
+                                stats.rejected_isolated_px =
+                                    stats.rejected_isolated_px.saturating_add(1);
+                            }
+                            PixelDecodeStatus::NoData => {}
+                        }
+                    } else if value.is_finite() {
+                        stats.valid_px = stats.valid_px.saturating_add(1);
                     }
                     stats.total_px = stats.total_px.saturating_add(1);
                     if rows.len() <= max_rows {
@@ -1677,12 +2146,16 @@ impl WorkerBackend for EngineBackend {
     fn block_acquire(&mut self, body: &Value) -> Result<Value, BackendError> {
         use omo_engine::map::raster::PixelSampler;
         use omo_protocol::data_source::{
-            BlockAcquireRequest, BlockAcquireResult, BlockPixelFormat, BlockTransportKind,
-            GridGeometry, NumericBlockRef, ScalarDtype, ValueDecoderSpec,
+            BlockAcquireRequest, BlockPixelFormat, BlockTransportKind, ScalarDtype,
+            ValueDecoderSpec,
         };
         use omo_protocol::map::TileCoord;
         const TILE_SIZE: u32 = omo_protocol::map::MAP_TILE_SIZE;
 
+        let request_id = body
+            .get("request_id")
+            .and_then(Value::as_u64)
+            .unwrap_or_default();
         let request: BlockAcquireRequest =
             serde_json::from_value(body.clone()).map_err(|error| {
                 BackendError::typed(
@@ -1690,7 +2163,7 @@ impl WorkerBackend for EngineBackend {
                     "invalid block_acquire request",
                 )
             })?;
-        if request.transport != BlockTransportKind::ArenaSlice {
+        if request.transport == BlockTransportKind::LocalHttp && self.local_http_handle.is_none() {
             return Err(BackendError::typed(
                 FailKind::Capability("LocalHttp block transport is not enabled".into()),
                 "LocalHttp block transport is not enabled",
@@ -1716,9 +2189,7 @@ impl WorkerBackend for EngineBackend {
             ) {
                 return self.acquire_registered_source(
                     &request,
-                    body.get("request_id")
-                        .and_then(Value::as_u64)
-                        .unwrap_or_default(),
+                    request_id,
                     &spec,
                     &descriptor.source_hash,
                     descriptor.provenance,
@@ -1749,39 +2220,13 @@ impl WorkerBackend for EngineBackend {
             for value in values {
                 bytes.extend_from_slice(&value.to_le_bytes());
             }
-            payloads.push((
-                TileCoord {
+            payloads.push(BlockPayload {
+                tile: TileCoord {
                     z: tile.z,
                     x: tile.x,
                     y: tile.y,
                 },
                 bytes,
-            ));
-        }
-        let arena = self.block_arena.get_or_insert(
-            omo_engine::block_arena::BlockArenaWriter::new(
-                self.result_root.parent().unwrap_or(&self.result_root),
-                self.generation,
-            )
-            .map_err(|error| BackendError::new(error.to_string()))?,
-        );
-        let mut blocks = Vec::with_capacity(payloads.len());
-        for (tile, bytes) in payloads {
-            self.block_sequence = self.block_sequence.saturating_add(1);
-            let block_id = format!("{}-{}", request.source_id, self.block_sequence);
-            let (transport, content_sha256) = arena
-                .append(&block_id, &bytes)
-                .map_err(|error| BackendError::new(error.to_string()))?;
-            let block = NumericBlockRef {
-                block_id,
-                source_id: request.source_id.clone(),
-                generation: self.generation,
-                provenance: omo_protocol::map::ValueProvenance::NativeNumeric,
-                geometry: GridGeometry::WebMercatorTile {
-                    coord: tile,
-                    width: TILE_SIZE,
-                    height: TILE_SIZE,
-                },
                 pixel_format: BlockPixelFormat::R32Float,
                 decoder: ValueDecoderSpec::IdentityFloat {
                     dtype: ScalarDtype::F32,
@@ -1789,26 +2234,10 @@ impl WorkerBackend for EngineBackend {
                     offset: 0.0,
                     no_data: None,
                 },
-                transport,
-                content_sha256,
-            };
-            if self.sources.get(&request.source_id).is_ok() {
-                self.sources
-                    .store_block(&request.source_id, block.clone())
-                    .map_err(|error| BackendError::new(error.to_string()))?;
-            }
-            blocks.push(block);
+                provenance: omo_protocol::map::ValueProvenance::NativeNumeric,
+            });
         }
-        let result = BlockAcquireResult {
-            request_id: body
-                .get("request_id")
-                .and_then(Value::as_u64)
-                .unwrap_or_default(),
-            blocks,
-            cache_hits: 0,
-            cache_misses: 0,
-        };
-        serde_json::to_value(result).map_err(|error| BackendError::new(error.to_string()))
+        self.publish_block_payloads(request_id, &request.source_id, payloads, request.transport)
     }
 
     /// `map_load_field`: resolve the run and valid time, read the regional field, and keep it in
@@ -1992,6 +2421,7 @@ impl WorkerBackend for EngineBackend {
                                         },
                                     provenance: omo_protocol::map::ValueProvenance::NativeNumeric,
                                 }],
+                                omo_protocol::data_source::BlockTransportKind::ArenaSlice,
                             )?;
                             serde_json::from_value::<omo_protocol::data_source::BlockAcquireResult>(
                                 result,
@@ -2066,6 +2496,7 @@ impl WorkerBackend for EngineBackend {
                                         omo_protocol::data_source::ValueDecoderSpec::DisplayOnly,
                                     provenance: omo_protocol::map::ValueProvenance::DisplayOnly,
                                 }],
+                                omo_protocol::data_source::BlockTransportKind::ArenaSlice,
                             )?;
                             serde_json::from_value::<omo_protocol::data_source::BlockAcquireResult>(
                                 result,
@@ -2565,6 +2996,230 @@ fn map_fetch_error(error: omo_engine::map::fetch::FetchError) -> BackendError {
     }
 }
 
+fn sha256_f32_slice(values: &[f32]) -> String {
+    use sha2::Digest;
+    let mut hasher = sha2::Sha256::new();
+    for value in values {
+        hasher.update(value.to_le_bytes());
+    }
+    format!("{:x}", hasher.finalize())
+}
+
+fn data_source_kind_label(spec: &omo_protocol::data_source::DataSourceSpec) -> &'static str {
+    use omo_protocol::data_source::DataSourceSpec;
+    match spec {
+        DataSourceSpec::OmField { .. } => "om_field",
+        DataSourceSpec::SnapshotGrid { .. } => "snapshot_grid",
+        DataSourceSpec::ZarrChunk { .. } => "zarr_chunk",
+        DataSourceSpec::InferenceTensor { .. } => "inference_tensor",
+        DataSourceSpec::WebTile { .. } => "web_tile",
+        DataSourceSpec::LocalPmtiles { .. } => "local_pmtiles",
+    }
+}
+
+fn regular_grid_from_arena_block(
+    block: &omo_protocol::data_source::NumericBlockRef,
+) -> Result<omo_engine::map::raster::RegularGrid, BackendError> {
+    use omo_protocol::data_source::{BlockPixelFormat, GridGeometry};
+    if block.pixel_format != BlockPixelFormat::R32Float {
+        return Err(BackendError::typed(
+            FailKind::InvalidArgument("inference block pixel format must be r32_float".into()),
+            "unsupported inference block format",
+        ));
+    }
+    let GridGeometry::RegularLonLat {
+        bbox,
+        width,
+        height,
+        lat_ascending,
+    } = &block.geometry
+    else {
+        return Err(BackendError::typed(
+            FailKind::InvalidArgument("inference block geometry must be regular_lon_lat".into()),
+            "unsupported inference block geometry",
+        ));
+    };
+    let [west, east] = bbox.lon_spans.first().copied().ok_or_else(|| {
+        BackendError::typed(
+            FailKind::InvalidArgument("missing lon span".into()),
+            "missing lon span",
+        )
+    })?;
+    let nx = *width as usize;
+    let ny = *height as usize;
+    let reader = omo_engine::block_arena::BlockArenaReader::open(block)
+        .map_err(|error| BackendError::new(error.to_string()))?;
+    let bytes = reader.bytes();
+    let expected = nx
+        .checked_mul(ny)
+        .and_then(|count| count.checked_mul(4))
+        .ok_or_else(|| BackendError::new("inference block dimensions overflow"))?;
+    if bytes.len() != expected {
+        return Err(BackendError::new("inference block payload length mismatch"));
+    }
+    let mut values = Vec::with_capacity(nx * ny);
+    for chunk in bytes.chunks_exact(4) {
+        values.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+    }
+    // `RegularGrid` stores row 0 at the northern edge.
+    if *lat_ascending && ny > 1 {
+        let mut flipped = Vec::with_capacity(values.len());
+        for row in (0..ny).rev() {
+            flipped.extend_from_slice(&values[row * nx..(row + 1) * nx]);
+        }
+        values = flipped;
+    }
+    let dlat = if ny > 1 {
+        (bbox.lat_max - bbox.lat_min) / (ny - 1) as f64
+    } else {
+        1.0
+    };
+    let lon_span = if east >= west {
+        east - west
+    } else {
+        east + 360.0 - west
+    };
+    let dlon = if nx > 1 {
+        lon_span / (nx - 1) as f64
+    } else {
+        1.0
+    };
+    Ok(omo_engine::map::raster::RegularGrid {
+        lat_top: bbox.lat_max,
+        lon_west: west,
+        dlat,
+        dlon,
+        nx,
+        ny,
+        values,
+    })
+}
+
+fn resample_values_to_base(
+    target: &omo_engine::map::GridValues,
+    source: &omo_engine::map::GridValues,
+    interp: omo_protocol::compute::InterpMode,
+) -> Vec<f32> {
+    use omo_engine::map::GridValues;
+    use omo_protocol::grid_math::O1280;
+    let mut out = Vec::with_capacity(target.as_slice().len());
+    match target {
+        GridValues::Regular(grid) => {
+            for row in 0..grid.ny {
+                let lat = grid.lat_top - row as f64 * grid.dlat;
+                for col in 0..grid.nx {
+                    let lon = omo_protocol::mercator::normalize_lon(
+                        grid.lon_west + col as f64 * grid.dlon,
+                    );
+                    out.push(sample_grid_values_at(source, lat, lon, interp));
+                }
+            }
+        }
+        GridValues::O1280Dense(_) => {
+            for row in 0..O1280::rows() {
+                let lat = f64::from(O1280::lat_of_row(row));
+                let nx = O1280::nx(row) as usize;
+                for col in 0..nx {
+                    let lon =
+                        omo_protocol::mercator::normalize_lon((col as f64 / nx as f64) * 360.0);
+                    out.push(sample_grid_values_at(source, lat, lon, interp));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn sample_grid_values_at(
+    source: &omo_engine::map::GridValues,
+    lat: f64,
+    lon: f64,
+    interp: omo_protocol::compute::InterpMode,
+) -> f32 {
+    use omo_engine::map::GridValues;
+    use omo_protocol::compute::InterpMode;
+    use omo_protocol::grid_math::{O1280, RegularGridGeometry};
+    match source {
+        GridValues::Regular(grid) => {
+            let geom = RegularGridGeometry {
+                lat_top: grid.lat_top,
+                lon_west: grid.lon_west,
+                dlat: grid.dlat,
+                dlon: grid.dlon,
+                nx: grid.nx,
+                ny: grid.ny,
+            };
+            if interp == InterpMode::Bilinear {
+                return geom.sample(&grid.values, lat, lon);
+            }
+            if grid.nx == 0 || grid.ny == 0 || grid.dlat <= 0.0 || grid.dlon <= 0.0 {
+                return f32::NAN;
+            }
+            let fy = (grid.lat_top - lat) / grid.dlat;
+            if fy < -0.5 || fy > (grid.ny - 1) as f64 + 0.5 {
+                return f32::NAN;
+            }
+            let y = fy.round().clamp(0.0, (grid.ny - 1) as f64) as usize;
+            let delta_lon = (lon - grid.lon_west).rem_euclid(360.0);
+            let fx = delta_lon / grid.dlon;
+            let x = if geom.is_global_lon() {
+                (fx.round() as usize) % grid.nx
+            } else if fx < -0.5 || fx > (grid.nx - 1) as f64 + 0.5 {
+                return f32::NAN;
+            } else {
+                fx.round().clamp(0.0, (grid.nx - 1) as f64) as usize
+            };
+            grid.values[y * grid.nx + x]
+        }
+        GridValues::O1280Dense(values) => {
+            let last = O1280::rows() - 1;
+            let east_lon = lon.rem_euclid(360.0);
+            let row_sample = |row: usize| {
+                let nx = O1280::nx(row) as usize;
+                let offset = O1280::row_offset(row) as usize;
+                let pos = east_lon * nx as f64 / 360.0;
+                if interp == InterpMode::Nearest {
+                    let c = (pos.round() as usize) % nx;
+                    return values[offset + c];
+                }
+                let c0 = (pos.floor() as usize) % nx;
+                let c1 = (c0 + 1) % nx;
+                let frac = pos - pos.floor();
+                let a = values[offset + c0];
+                let b = values[offset + c1];
+                if !a.is_finite() || !b.is_finite() {
+                    f32::NAN
+                } else {
+                    (f64::from(a) + (f64::from(b) - f64::from(a)) * frac) as f32
+                }
+            };
+            let near = O1280::row_near_lat(lat);
+            if interp == InterpMode::Nearest
+                || lat >= f64::from(O1280::lat_of_row(0))
+                || lat <= f64::from(O1280::lat_of_row(last))
+            {
+                return row_sample(near);
+            }
+            let y0 = if f64::from(O1280::lat_of_row(near)) >= lat {
+                near
+            } else {
+                near - 1
+            };
+            let y1 = y0 + 1;
+            let lat0 = f64::from(O1280::lat_of_row(y0));
+            let lat1 = f64::from(O1280::lat_of_row(y1));
+            let ty = (lat0 - lat) / (lat0 - lat1);
+            let north = row_sample(y0);
+            let south = row_sample(y1);
+            if !north.is_finite() || !south.is_finite() {
+                f32::NAN
+            } else {
+                (f64::from(north) + (f64::from(south) - f64::from(north)) * ty) as f32
+            }
+        }
+    }
+}
+
 fn main() {
     match run_stdio(EngineBackend::default()) {
         Ok(
@@ -2660,7 +3315,9 @@ mod tests {
         backend.result_root = dir.path().join("results");
         backend.generation = 4;
         let descriptor = backend.sources.register("web", spec.clone()).unwrap();
-        backend.tile_proxy = Some(TileProxy::open(dir.path(), true, 4096).unwrap());
+        backend.tile_proxy = Some(std::sync::Arc::new(
+            TileProxy::open(dir.path(), true, 4096).unwrap(),
+        ));
         let mut cache = TileCache::open_with_max_bytes(dir.path(), 4096).unwrap();
         cache
             .put(
@@ -2729,12 +3386,14 @@ mod tests {
         assert_eq!(registered.descriptor.source_id, "fixture");
 
         let graph = json!({
+            "request_id": 230,
             "graph": {
                 "output_node": "sample",
                 "nodes": [{"kind": "sample", "id": "sample", "source_id": "fixture", "interp": "bilinear"}]
             }
         });
         let validation = backend.compute_validate(&graph).unwrap();
+        assert_eq!(validation["request_id"], 230);
         assert_eq!(validation["valid"], true);
 
         let display = json!({
@@ -2760,6 +3419,432 @@ mod tests {
         });
         let error = backend.source_export_arrow(&export).unwrap_err();
         assert!(matches!(error.kind, Some(FailKind::InvalidArgument(_))));
+    }
+
+    fn test_bootstrap_config(
+        data_dir: std::path::PathBuf,
+        no_network: bool,
+    ) -> super::BootstrapConfig {
+        let lock = omo_engine::lock::ArtifactLock::from_json(include_bytes!(
+            "../../../artifacts/duckomo.lock.json"
+        ))
+        .unwrap();
+        let entry = lock.entries[0].clone();
+        super::BootstrapConfig {
+            data_dir: data_dir.clone(),
+            ext_cache_dir: data_dir.join("ext"),
+            artifact_path: data_dir.join("missing.duckdb_extension"),
+            fixture_path: data_dir.join("missing.om"),
+            artifact: entry,
+            platform: omo_engine::config::Platform::LinuxArm64,
+            threads: Some(1),
+            memory_limit: None,
+            httpfs_timeout_ms: 15_000,
+            no_network,
+            local_http_enabled: false,
+            install_spatial_before_lock: false,
+            database_path: None,
+            duckomo_remote_max_request: None,
+            duckomo_remote_merge_gap: None,
+        }
+    }
+
+    #[test]
+    fn bootstrap_no_network_enforces_offline_tile_proxy() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut backend = EngineBackend::default();
+        let config = test_bootstrap_config(dir.path().to_path_buf(), true);
+        let mut diagnostics = Vec::new();
+        // `open_bootstrapped` fails on the synthetic missing extension path after `tile_proxy` is
+        // initialized; verify the configured proxy rejects uncached remote fetches offline.
+        let _ = backend.bootstrap(&serde_json::to_value(&config).unwrap(), &mut diagnostics);
+        assert!(backend.tile_proxy.is_some());
+        let registration = json!({
+            "request_id": 51,
+            "source_id": "remote-tile",
+            "spec": {
+                "kind": "web_tile",
+                "url_template": "http://127.0.0.1:1/{z}/{x}/{y}.png",
+                "scheme": "xyz",
+                "auth_profile": null,
+                "min_zoom": 0,
+                "max_zoom": 2,
+                "decoder": {"kind": "display_only"}
+            }
+        });
+        backend.source_register(&registration).unwrap();
+        let acquire = json!({
+            "request_id": 52,
+            "source_id": "remote-tile",
+            "transport": "arena_slice",
+            "bbox": {"lat_min": 0.0, "lat_max": 10.0, "lon_spans": [[0.0, 10.0]]},
+            "zoom": 1,
+            "tiles": [{"z": 1, "x": 0, "y": 0}]
+        });
+        let error = backend.block_acquire(&acquire).unwrap_err();
+        assert_eq!(
+            error.kind,
+            Some(FailKind::Capability("remote data unavailable".into()))
+        );
+    }
+
+    #[test]
+    fn om_field_block_acquire_supports_local_http_transport() {
+        use omo_protocol::data_source::{BlockAcquireResult, BlockTransport};
+        let dir = tempfile::tempdir().unwrap();
+        let mut backend = EngineBackend::default();
+        backend.result_root = dir.path().join("results");
+        backend.generation = 4;
+        let proxy = std::sync::Arc::new(
+            omo_worker::proxy::TileProxy::open(dir.path(), true, 1024 * 1024).unwrap(),
+        );
+        let (server, handle) = omo_worker::local_http::LocalHttpServer::bind(proxy).unwrap();
+        backend.local_http = Some(server);
+        backend.local_http_handle = Some(handle);
+        backend.fields.insert(test_field());
+        let acquire = json!({
+            "request_id": 61,
+            "source_id": "field-1",
+            "transport": "local_http",
+            "bbox": {"lat_min": 0.0, "lat_max": 10.0, "lon_spans": [[0.0, 10.0]]},
+            "zoom": 1,
+            "tiles": [{"z": 1, "x": 0, "y": 0}]
+        });
+        let result: BlockAcquireResult =
+            serde_json::from_value(backend.block_acquire(&acquire).unwrap()).unwrap();
+        assert_eq!(result.request_id, 61);
+        assert_eq!(result.blocks.len(), 1);
+        assert!(matches!(
+            result.blocks[0].transport,
+            BlockTransport::LocalHttp { .. }
+        ));
+    }
+
+    #[test]
+    fn source_export_arrow_counts_rejected_isolated_px_and_writes_arrow_file() {
+        use omo_protocol::data_source::{
+            ColorMetric, DataSourceSpec, PaletteStop, SourceExportArrowResult, TileScheme,
+            ValueDecoderSpec,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let proxy = std::sync::Arc::new(
+            omo_worker::proxy::TileProxy::open(dir.path(), true, 4 * 1024 * 1024).unwrap(),
+        );
+        let spec = DataSourceSpec::WebTile {
+            url_template: "https://tiles.example/{z}/{x}/{y}.png".into(),
+            scheme: TileScheme::Xyz,
+            auth_profile: None,
+            min_zoom: 0,
+            max_zoom: 2,
+            decoder: ValueDecoderSpec::PaletteLut {
+                stops: vec![
+                    PaletteStop {
+                        rgb: [0, 0, 0],
+                        value: 0.0,
+                    },
+                    PaletteStop {
+                        rgb: [255, 0, 0],
+                        value: 10.0,
+                    },
+                ],
+                metric: ColorMetric::RgbEuclidean,
+                max_dist: 1.0,
+                reject_isolated_px: true,
+            },
+        };
+        let source_hash = spec.source_hash().unwrap();
+        // Build a 256x256 tile: all off-palette green except one isolated red pixel at (128, 128).
+        let mut img = image::RgbaImage::from_pixel(256, 256, image::Rgba([0, 255, 0, 255]));
+        img.put_pixel(128, 128, image::Rgba([255, 0, 0, 255]));
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let mut cache =
+            omo_worker::proxy::TileCache::open_with_max_bytes(dir.path(), 4 * 1024 * 1024).unwrap();
+        cache
+            .put(
+                &omo_worker::proxy::TileKey {
+                    source_hash,
+                    z: 0,
+                    x: 0,
+                    y: 0,
+                },
+                "image/png",
+                &png,
+                None,
+                None,
+            )
+            .unwrap();
+        drop(cache);
+
+        let mut backend = EngineBackend::default();
+        backend.bootstrap_config = Some(test_bootstrap_config(dir.path().to_path_buf(), true));
+        backend.result_root = dir.path().join("results");
+        backend.generation = 2;
+        backend.tile_proxy = Some(proxy);
+        backend.sources.register("palette-src", spec).unwrap();
+
+        let export = json!({
+            "request_id": 77,
+            "source_id": "palette-src",
+            "roi_bbox": {"lat_min": -85.0, "lat_max": 85.0, "lon_spans": [[-180.0, 180.0]]},
+            "zoom": 0,
+            "max_rows": 70000
+        });
+        let result: SourceExportArrowResult =
+            serde_json::from_value(backend.source_export_arrow(&export).unwrap()).unwrap();
+        assert_eq!(result.request_id, 77);
+        assert_eq!(result.decode_stats.rejected_isolated_px, 1);
+        assert!(result.decode_stats.rejected_dist_px > 0);
+        assert_eq!(result.decode_stats.valid_px, 0);
+        assert!(result.result_ref.path.exists());
+    }
+
+    #[test]
+    fn inference_tensor_frames_replace_the_visible_block_without_rgba_files() {
+        use omo_protocol::data_source::{DataSourceSpec, InferenceTensorPublishResult};
+        let dir = tempfile::tempdir().unwrap();
+        let payload = dir.path().join("frame.f32");
+        std::fs::write(
+            &payload,
+            [1.0f32, 2.0, f32::NAN, 4.0]
+                .into_iter()
+                .flat_map(f32::to_le_bytes)
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        let mut backend = EngineBackend::default();
+        backend.result_root = dir.path().join("results");
+        backend.generation = 3;
+        backend
+            .sources
+            .register(
+                "model",
+                DataSourceSpec::InferenceTensor {
+                    model_id: "m".into(),
+                    run_id: "r".into(),
+                    output_name: "o".into(),
+                },
+            )
+            .unwrap();
+        let request = json!({
+            "request_id": 41,
+            "source_id": "model",
+            "frame_revision": 7,
+            "payload_path": payload,
+            "width": 2,
+            "height": 2,
+            "bbox": {"lat_min": 0.0, "lat_max": 1.0, "lon_spans": [[0.0, 1.0]]},
+            "little_endian_f32": true
+        });
+        let result: InferenceTensorPublishResult = serde_json::from_value(
+            EngineBackend::publish_inference_frame(&mut backend, &request).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(result.frame_revision, 7);
+        assert_eq!(backend.sources.get("model").unwrap().blocks().len(), 1);
+        assert!(dir.path().join("results/g3/blocks.arena").exists());
+        assert!(!dir.path().join("results/g3/model-frame-7.rgba").exists());
+    }
+
+    #[test]
+    fn export_compute_graph_evaluates_numeric_sources_before_composition() {
+        use omo_protocol::compute::{BinaryOp, ComputeGraph, ComputeNode, InterpMode};
+        use omo_protocol::data_source::DataSourceSpec;
+        let mut backend = EngineBackend::default();
+        let mut first = test_field();
+        first.field_id = "field-1".into();
+        let mut second = test_field();
+        second.field_id = "field-2".into();
+        second.values.as_mut_slice().fill(10.0);
+        backend.fields.insert(first);
+        backend.fields.insert(second);
+        for id in ["field-1", "field-2"] {
+            backend
+                .sources
+                .register(
+                    id,
+                    DataSourceSpec::OmField {
+                        entry_id: id.into(),
+                        variable: "t2m".into(),
+                        run: omo_protocol::map::MapRunSelector::LatestComplete,
+                        valid_time_utc: "2026-01-01T00:00:00Z".into(),
+                    },
+                )
+                .unwrap();
+        }
+        let graph = ComputeGraph {
+            output_node: "sum".into(),
+            nodes: vec![
+                ComputeNode::Sample {
+                    id: "left".into(),
+                    source_id: "field-1".into(),
+                    interp: InterpMode::Nearest,
+                },
+                ComputeNode::Sample {
+                    id: "right".into(),
+                    source_id: "field-2".into(),
+                    interp: InterpMode::Nearest,
+                },
+                ComputeNode::Binary {
+                    id: "sum".into(),
+                    func: BinaryOp::Add,
+                    lhs: "left".into(),
+                    rhs: "right".into(),
+                },
+            ],
+        };
+        let (output, sources) = backend.evaluate_export_graph(&graph, "field-1").unwrap();
+        assert_eq!(output.values.as_slice(), &[11.0, 12.0, 13.0, 14.0]);
+        assert_eq!(output.stats.valid_count, 4);
+        assert_eq!(sources.len(), 2);
+        assert_eq!(sources[0]["content_sha256s"].as_array().unwrap().len(), 1);
+        assert_eq!(sources[0]["decode_stats"]["total_px"], 4);
+    }
+
+    #[test]
+    fn export_compute_graph_resamples_cross_grid_and_inference_tensor_sources() {
+        use omo_engine::map::{GridValues, raster::RegularGrid};
+        use omo_protocol::compute::{BinaryOp, ComputeGraph, ComputeNode, InterpMode};
+        use omo_protocol::data_source::DataSourceSpec;
+        let dir = tempfile::tempdir().unwrap();
+        let mut backend = EngineBackend::default();
+        backend.result_root = dir.path().join("results");
+        backend.generation = 5;
+
+        let mut base = test_field();
+        base.field_id = "base".into();
+        base.values = GridValues::Regular(RegularGrid {
+            lat_top: 10.0,
+            lon_west: 100.0,
+            dlat: 10.0,
+            dlon: 10.0,
+            nx: 2,
+            ny: 2,
+            values: vec![1.0, 2.0, 3.0, 4.0],
+        });
+        base.coverage = omo_protocol::map::MapBbox {
+            lat_min: 0.0,
+            lat_max: 10.0,
+            lon_spans: vec![[100.0, 110.0]],
+        };
+        backend.fields.insert(base);
+
+        let mut other = test_field();
+        other.field_id = "coarse".into();
+        other.values = GridValues::Regular(RegularGrid {
+            lat_top: 10.0,
+            lon_west: 100.0,
+            dlat: 10.0,
+            dlon: 10.0,
+            nx: 3,
+            ny: 3,
+            values: vec![10.0; 9],
+        });
+        other.coverage = omo_protocol::map::MapBbox {
+            lat_min: -10.0,
+            lat_max: 10.0,
+            lon_spans: vec![[100.0, 120.0]],
+        };
+        backend.fields.insert(other);
+        backend
+            .sources
+            .register(
+                "base",
+                DataSourceSpec::OmField {
+                    entry_id: "base".into(),
+                    variable: "t2m".into(),
+                    run: omo_protocol::map::MapRunSelector::LatestComplete,
+                    valid_time_utc: "2026-01-01T00:00:00Z".into(),
+                },
+            )
+            .unwrap();
+        backend
+            .sources
+            .register(
+                "coarse",
+                DataSourceSpec::OmField {
+                    entry_id: "coarse".into(),
+                    variable: "t2m".into(),
+                    run: omo_protocol::map::MapRunSelector::LatestComplete,
+                    valid_time_utc: "2026-01-01T00:00:00Z".into(),
+                },
+            )
+            .unwrap();
+        backend
+            .sources
+            .register(
+                "model",
+                DataSourceSpec::InferenceTensor {
+                    model_id: "m".into(),
+                    run_id: "r".into(),
+                    output_name: "delta".into(),
+                },
+            )
+            .unwrap();
+        let payload = dir.path().join("delta.f32");
+        std::fs::write(
+            &payload,
+            [2.0f32; 4]
+                .into_iter()
+                .flat_map(f32::to_le_bytes)
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        EngineBackend::publish_inference_frame(
+            &mut backend,
+            &json!({
+                "request_id": 9,
+                "source_id": "model",
+                "frame_revision": 1,
+                "payload_path": payload,
+                "width": 2,
+                "height": 2,
+                "bbox": {"lat_min": 0.0, "lat_max": 10.0, "lon_spans": [[100.0, 110.0]]},
+                "little_endian_f32": true
+            }),
+        )
+        .unwrap();
+
+        let graph = ComputeGraph {
+            output_node: "total".into(),
+            nodes: vec![
+                ComputeNode::Sample {
+                    id: "b".into(),
+                    source_id: "base".into(),
+                    interp: InterpMode::Nearest,
+                },
+                ComputeNode::Sample {
+                    id: "c".into(),
+                    source_id: "coarse".into(),
+                    interp: InterpMode::Bilinear,
+                },
+                ComputeNode::Sample {
+                    id: "m".into(),
+                    source_id: "model".into(),
+                    interp: InterpMode::Bilinear,
+                },
+                ComputeNode::Binary {
+                    id: "bc".into(),
+                    func: BinaryOp::Add,
+                    lhs: "b".into(),
+                    rhs: "c".into(),
+                },
+                ComputeNode::Binary {
+                    id: "total".into(),
+                    func: BinaryOp::Add,
+                    lhs: "bc".into(),
+                    rhs: "m".into(),
+                },
+            ],
+        };
+        let (output, sources) = backend.evaluate_export_graph(&graph, "base").unwrap();
+        assert_eq!(output.values.as_slice(), &[13.0, 14.0, 15.0, 16.0]);
+        assert_eq!(sources.len(), 3);
+        assert!(sources.iter().any(|s| s["kind"] == "inference_tensor"
+            && s["content_sha256s"].as_array().unwrap().len() == 1
+            && s["decode_stats"]["valid_px"] == 4));
     }
 
     #[test]

@@ -5,10 +5,14 @@
 
 use std::fmt;
 
+use omo_protocol::compute::ComputeGraph;
+use serde_json::{Value, json};
+
 mod runtime;
 pub use runtime::{apply_csp_response_header, cef_permission_handler, cef_request_handler};
 
 pub const BUNDLE_ORIGIN: &str = "omo-app://bundle/";
+pub const BUNDLE_ENTRYPOINT: &str = "omo-app://bundle/index.html";
 
 #[derive(Clone)]
 pub struct LoopbackSession {
@@ -155,6 +159,30 @@ impl CefMapHost {
     pub fn content_security_policy(&self) -> &str {
         &self.csp_interceptor.content_security_policy
     }
+
+    /// Controlled payload sent to the first-party viewport after the CEF child surface loads.
+    /// The token is intentionally kept only in this in-memory message and never placed in a URL.
+    pub fn viewport_bootstrap(&self) -> Value {
+        json!({
+            "type": "omo.map.session",
+            "protocol": 1,
+            "bundle": BUNDLE_ENTRYPOINT,
+            "csp": self.content_security_policy(),
+            "session": {
+                "base_url": format!("http://127.0.0.1:{}", self.request_handler.session.port),
+                "token": self.request_handler.session.token.clone(),
+            }
+        })
+    }
+
+    pub fn compute_message(graph: &ComputeGraph) -> Result<Value, String> {
+        serde_json::to_value(json!({
+            "type": "omo.map.compute",
+            "protocol": 1,
+            "graph": graph,
+        }))
+        .map_err(|error| error.to_string())
+    }
 }
 
 fn safe_path_after_prefix<'a>(url: &'a str, prefix: &str) -> Option<&'a str> {
@@ -274,6 +302,17 @@ mod tests {
                 "response interceptor: {url}"
             );
         }
+    }
+
+    #[test]
+    fn viewport_bootstrap_contains_only_the_controlled_bundle_and_loopback_session() {
+        let host = CefMapHost::new(session());
+        let message = host.viewport_bootstrap();
+        assert_eq!(message["type"], "omo.map.session");
+        assert_eq!(message["bundle"], BUNDLE_ENTRYPOINT);
+        assert_eq!(message["session"]["base_url"], "http://127.0.0.1:43127");
+        assert_eq!(message["session"]["token"], "a".repeat(64));
+        assert!(!message.to_string().contains("https://"));
     }
 
     #[test]

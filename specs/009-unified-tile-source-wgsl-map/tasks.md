@@ -95,12 +95,12 @@ description: "Task list for Unified Numeric Tile/Chunk Data Sources, Local Tile 
 
 **Independent Test (`V7`)**: Verify loopback endpoint auth (`401` on bad token, `200` + CORS + `ETag` on valid token), CPU ↔ WGSL parity (`max |Δ| == 0.0` `IdentityFloat`, `<= 1e-4` `LinearRgb`, `100%` identical `NaN` mask and `0` false seam values for `PaletteLut`), and `100%` non-loopback request blocking (`SC-002`–`SC-005`).
 
-- [ ] T026 [US3] Implement `crates/omo-worker/src/local_http.rs` binding strictly to `127.0.0.1:0` with a 256-bit per-session random token, serving `GET /v1/blocks/{block_id}`, `GET /v1/tiles/{source_id}/{z}/{x}/{y}`, and `OPTIONS` preflight with `Access-Control-Allow-Origin: *` and `ETag`, and advertise `local_http` in worker `ready` event (`FR-010`)
-- [ ] T027 [P] [US3] Initialize first-party bundled frontend `web/omo-map-web/package.json` (pinned MapLibre GL JS + offline static bundle build) and controlled host ↔ viewport message bridge in `web/omo-map-web/src/index.ts` (`FR-012`)
-- [ ] T028 [P] [US3] Implement `web/omo-map-web/src/wgsl/decoders.wgsl` (`IdentityFloat`, `LinearRgb`, and `PaletteLut` with `Nearest`/`textureLoad`, `RgbEuclidean`/`CieLab`, `max_dist`, 3×3 `reject_isolated_px`, and post-decode `NaN`-skipping scalar bilinear interpolation) (`FR-003`, `SC-003`, `SC-004`)
-- [ ] T029 [US3] Implement `web/omo-map-web/src/wgsl/compute_graph.wgsl` and `web/omo-map-web/src/layers/` (`CustomLayerInterface` consuming `BlockTransport::LocalHttp`, target-grid multi-CRS `Sample` for `O1280Band`/`RegularLonLat`/`WebMercatorTile`, `Binary`, `Mask`, `Colorize`, and HUD provenance display) (`FR-011`)
+- [X] T026 [US3] Implement `crates/omo-worker/src/local_http.rs` binding strictly to `127.0.0.1:0` with a 256-bit per-session random token, serving `GET /v1/blocks/{block_id}`, `GET /v1/tiles/{source_id}/{z}/{x}/{y}`, and `OPTIONS` preflight with `Access-Control-Allow-Origin: *` and `ETag`, and advertise `local_http` in worker `ready` event (`FR-010`)
+- [X] T027 [P] [US3] Initialize first-party bundled frontend `web/omo-map-web/package.json` (pinned MapLibre GL JS + offline static bundle build) and controlled host ↔ viewport message bridge in `web/omo-map-web/src/index.ts` (`FR-012`)
+- [X] T028 [P] [US3] Implement `web/omo-map-web/src/wgsl/decoders.wgsl` (`IdentityFloat`, `LinearRgb`, and `PaletteLut` with `Nearest`/`textureLoad`, `RgbEuclidean`/`CieLab`, `max_dist`, 3×3 `reject_isolated_px`, and post-decode `NaN`-skipping scalar bilinear interpolation) (`FR-003`, `SC-003`, `SC-004`)
+- [X] T029 [US3] Implement `web/omo-map-web/src/wgsl/compute_graph.wgsl` and `web/omo-map-web/src/layers/` (`CustomLayerInterface` consuming `BlockTransport::LocalHttp`, target-grid multi-CRS `Sample` for `O1280Band`/`RegularLonLat`/`WebMercatorTile`, `Binary`, `Mask`, `Colorize`, and HUD provenance display) (`FR-011`)
 - [ ] T030 [US3] Wire `crates/omo-app/src/ui/map_cef/` to mount the bundled `web/omo-map-web/` viewport in the Map panel and forward `ComputeGraph` and `LocalHttp` session credentials from `omo-app::host::map_host` (`FR-011`, `FR-012`)
-- [ ] T031 [P] [US3] Add `local_http_transport` tests in `crates/omo-worker/tests/local_http.rs` and CPU ↔ WGSL parity + network-isolation verifier in `scripts/verify-009-wgsl-parity.py`, then run `V7` (`SC-003`–`SC-005`)
+- [X] T031 [P] [US3] Add `local_http_transport` tests in `crates/omo-worker/tests/local_http.rs` and CPU ↔ WGSL parity + network-isolation verifier in `scripts/verify-009-wgsl-parity.py`, then run `V7` (`SC-003`–`SC-005`)
 
 **Checkpoint**: `US3` complete — real-time WGSL cross-layer computation and proxy-isolated MapLibre WebGPU viewport verified.
 
@@ -112,9 +112,9 @@ description: "Task list for Unified Numeric Tile/Chunk Data Sources, Local Tile 
 
 **Independent Test (`V8`)**: Stream 10 synthetic `InferenceTensor` frames verifying `0` `.rgba` files, and export a composite PNG verifying atomic sidecar rename (`EXDEV` error preserved), `omo-export-sidecar/4` fields, `export_scan::is_saved` compatibility, and `0` leaked secrets (`FR-013`, `FR-014`).
 
-- [ ] T032 [US4] Implement `DataSourceSpec::InferenceTensor` registration and revision-bumped frame publishing into `BlockArena` / `LocalHttp` in `crates/omo-engine/src/source/mod.rs` and `crates/omo-worker/src/main.rs` (`FR-013`)
-- [ ] T033 [US4] Extend `crates/omo-engine/src/map/compose_export.rs` and `crates/omo-worker/src/main.rs` (`export_map_png`) to evaluate multi-source `ComputeGraph` exports and commit atomic `omo-export-sidecar/4` recording `sources[]`, `content_sha256s`, `decoder`, `decode_stats`, `compute_graph`, and `propagated_provenance` (`FR-014`)
-- [ ] T034 [P] [US4] Add `inference_tensor_stream` and `export_sidecar_v4` integration tests in `crates/omo-worker/tests/inference_and_export_v4.rs` and run `V8` (`FR-013`, `FR-014`)
+- [X] T032 [US4] Implement `DataSourceSpec::InferenceTensor` registration and revision-bumped frame publishing into `BlockArena` / `LocalHttp` in `crates/omo-engine/src/source/mod.rs` and `crates/omo-worker/src/main.rs` (`FR-013`)
+- [X] T033 [US4] Extend `crates/omo-engine/src/map/compose_export.rs` and `crates/omo-worker/src/main.rs` (`export_map_png`) to evaluate multi-source `ComputeGraph` exports and commit atomic `omo-export-sidecar/4` recording `sources[]`, `content_sha256s`, `decoder`, `decode_stats`, `compute_graph`, and `propagated_provenance` (`FR-014`)
+- [X] T034 [P] [US4] Add `inference_tensor_stream` and `export_sidecar_v4` integration tests in `crates/omo-worker/tests/inference_and_export_v4.rs` and run `V8` (`FR-013`, `FR-014`)
 
 **Checkpoint**: All four user stories (`US1`–`US4`) independently functional and verified.
 
@@ -124,7 +124,7 @@ description: "Task list for Unified Numeric Tile/Chunk Data Sources, Local Tile 
 
 **Purpose**: Lock CI boundary enforcement for CEF and record full `V1`–`V8` milestone evidence.
 
-- [ ] T035 [P] Extend `scripts/check-boundaries.sh` (and `--self-test`) to ban `cef*` in `CORE` crates and `omo-app::host` and verify `artifacts/cef.lock.json` pin integrity (`SC-005`)
+- [X] T035 [P] Extend `scripts/check-boundaries.sh` (and `--self-test`) to ban `cef*` in `CORE` crates and `omo-app::host` and verify `artifacts/cef.lock.json` pin integrity (`SC-005`)
 - [ ] T036 Run full validation matrix (`V1`–`V8`), `./scripts/check-boundaries.sh --self-test && ./scripts/check-boundaries.sh`, and `cargo +1.100.0 test --workspace --locked`, recording results and CI runs in `docs/009/acceptance.md` and `docs/009/evidence/` (`Constitution VI`)
 
 ---

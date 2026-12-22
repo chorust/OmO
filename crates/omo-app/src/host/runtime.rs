@@ -180,9 +180,18 @@ fn run_bridge(
     }
 
     let result_root = config.session_data_dir.join("results");
+    let bootstrap_config = config.bootstrap_config;
+    #[cfg(feature = "map-cef")]
+    let bootstrap_config = {
+        let mut bootstrap_config = bootstrap_config;
+        if let Some(config) = bootstrap_config.as_object_mut() {
+            config.insert("local_http_enabled".into(), Value::Bool(true));
+        }
+        bootstrap_config
+    };
     let mut supervisor = match EngineSupervisor::start_child(
         &config.worker_executable,
-        config.bootstrap_config,
+        bootstrap_config,
         &result_root,
     ) {
         Ok(supervisor) => supervisor,

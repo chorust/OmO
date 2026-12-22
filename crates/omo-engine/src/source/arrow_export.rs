@@ -65,7 +65,8 @@ where
         }
         let lon = Float64Array::from_iter_values(chunk.iter().map(|row| row.0));
         let lat = Float64Array::from_iter_values(chunk.iter().map(|row| row.1));
-        let value = Float32Array::from_iter_values(chunk.iter().map(|row| row.2));
+        let value =
+            Float32Array::from_iter(chunk.iter().map(|row| row.2.is_finite().then_some(row.2)));
         let provenance = StringArray::from_iter_values(std::iter::repeat_n(
             provenance_text.as_str(),
             chunk.len(),
@@ -87,7 +88,7 @@ pub fn arrow_schema() -> SchemaRef {
     Arc::new(Schema::new(vec![
         Field::new("lon", DataType::Float64, false),
         Field::new("lat", DataType::Float64, false),
-        Field::new("value", DataType::Float32, false),
+        Field::new("value", DataType::Float32, true),
         Field::new("provenance", DataType::Utf8, false),
     ]))
 }
@@ -153,14 +154,16 @@ mod tests {
                 ("provenance", DataType::Utf8),
             ]
         );
+        assert!(schema.field(2).is_nullable());
         let batch = reader.into_iter().next().unwrap().unwrap();
         let value = batch
             .column(2)
             .as_any()
             .downcast_ref::<Float32Array>()
             .unwrap();
+        assert!(!value.is_null(0));
         assert_eq!(value.value(0), 2.5);
-        assert!(value.value(1).is_nan());
+        assert!(value.is_null(1));
         let provenance = batch
             .column(3)
             .as_any()

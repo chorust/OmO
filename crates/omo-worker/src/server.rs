@@ -85,6 +85,9 @@ impl StageReporter {
 
 pub trait WorkerBackend: Send + 'static {
     fn set_generation(&mut self, _generation: u64) {}
+    fn ready_metadata(&self) -> Value {
+        Value::Null
+    }
     fn set_stage_reporter(&mut self, _reporter: Option<StageReporter>) {}
     fn cancellation(&self) -> Option<Box<dyn Fn() + Send + Sync>> {
         None
@@ -137,6 +140,10 @@ pub trait WorkerBackend: Send + 'static {
     /// 009 `compute_validate`: statically validate a `ComputeGraph` against registered sources.
     fn compute_validate(&mut self, _body: &Value) -> Result<Value, BackendError> {
         Err("compute_validate is unavailable".into())
+    }
+    /// 009 `inference_tensor_publish`: atomically publish one local model frame.
+    fn publish_inference_frame(&mut self, _body: &Value) -> Result<Value, BackendError> {
+        Err("inference_tensor_publish is unavailable".into())
     }
     fn archive_plan(&mut self, _body: &Value) -> Result<Value, BackendError> {
         Err("archive_plan is unavailable".into())
@@ -323,12 +330,12 @@ where
                 match engine.bootstrap(config, diagnostics) {
                     Ok(report) => {
                         ready = true;
-                        send_event(
-                            stdout,
-                            &request,
-                            "ready",
-                            json!({"bootstrap_report": report}),
-                        )?;
+                        let mut ready_body = json!({"bootstrap_report": report});
+                        let metadata = engine.ready_metadata();
+                        if !metadata.is_null() {
+                            ready_body["local_http"] = metadata;
+                        }
+                        send_event(stdout, &request, "ready", ready_body)?;
                     }
                     Err(message) => {
                         send_event(
@@ -406,6 +413,7 @@ where
                         "block_acquire" => engine.block_acquire(&body),
                         "source_export_arrow" => engine.source_export_arrow(&body),
                         "compute_validate" => engine.compute_validate(&body),
+                        "inference_tensor_publish" => engine.publish_inference_frame(&body),
                         "archive_plan" => engine.archive_plan(&body),
                         "archive_materialize" => engine.archive_materialize(&body),
                         k if is_snapshot_request(k) => engine.snapshot_operation(&task_kind, &body),
@@ -528,7 +536,11 @@ fn is_feature_004_request(kind: &str) -> bool {
 fn is_feature_009_request(kind: &str) -> bool {
     matches!(
         kind,
-        "source_register" | "block_acquire" | "source_export_arrow" | "compute_validate"
+        "source_register"
+            | "block_acquire"
+            | "source_export_arrow"
+            | "compute_validate"
+            | "inference_tensor_publish"
     )
 }
 
@@ -756,6 +768,7 @@ mod tests {
     struct TestBackend {
         cancelled: Arc<AtomicBool>,
         spatial_available: bool,
+        ready_metadata: Value,
     }
 
     impl Default for TestBackend {
@@ -763,11 +776,16 @@ mod tests {
             Self {
                 cancelled: Arc::new(AtomicBool::new(false)),
                 spatial_available: false,
+                ready_metadata: Value::Null,
             }
         }
     }
 
     impl WorkerBackend for TestBackend {
+        fn ready_metadata(&self) -> Value {
+            self.ready_metadata.clone()
+        }
+
         fn cancellation(&self) -> Option<Box<dyn Fn() + Send + Sync>> {
             let cancelled = Arc::clone(&self.cancelled);
             Some(Box::new(move || cancelled.store(true, Ordering::Release)))
@@ -858,6 +876,7 @@ mod tests {
             "block_acquire",
             "source_export_arrow",
             "compute_validate",
+            "inference_tensor_publish",
         ] {
             assert!(super::is_feature_009_request(kind), "{kind}");
             assert!(super::is_plain_result_request(kind), "{kind}");
@@ -888,6 +907,35 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn ready_event_advertises_local_http_outside_the_bootstrap_report() {
+        let mut input = Vec::new();
+        input.extend(encode(Envelope::new(1, 0, 1, "hello", json!({}))));
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        writer.write_all(&input).unwrap();
+        drop(writer);
+        let stdout = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let shared = Arc::clone(&stdout);
+        let backend = TestBackend {
+            ready_metadata: json!({"base_url":"http://127.0.0.1:45678","token":"a".repeat(64)}),
+            ..TestBackend::default()
+        };
+        let handle = thread::spawn(move || {
+            let mut diagnostics = Vec::new();
+            serve(reader, shared, &mut diagnostics, backend).unwrap()
+        });
+        assert_eq!(handle.join().unwrap(), WorkerExit::InputClosed);
+        let events = decode_all(&stdout.lock().unwrap());
+        let ready = events.iter().find(|event| event.kind == "ready").unwrap();
+        assert_eq!(
+            ready.body["local_http"]["base_url"],
+            "http://127.0.0.1:45678"
+        );
+        assert_eq!(ready.body["local_http"]["token"], "a".repeat(64));
+        assert_eq!(ready.body["bootstrap_report"]["channel"], "test");
+        assert!(ready.body["bootstrap_report"].get("local_http").is_none());
     }
 
     #[test]
@@ -1076,6 +1124,7 @@ mod tests {
                 TestBackend {
                     cancelled: Arc::new(AtomicBool::new(false)),
                     spatial_available: true,
+                    ready_metadata: Value::Null,
                 },
             )
             .unwrap()

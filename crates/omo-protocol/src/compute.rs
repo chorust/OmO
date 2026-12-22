@@ -131,6 +131,12 @@ pub enum ComputeGraphValidationError {
         node_id: String,
         input_node_id: String,
     },
+    #[error("Colorize node `{node_id}` has an invalid range")]
+    InvalidColorizeRange { node_id: String },
+    #[error("Mask node `{node_id}` has a non-finite threshold")]
+    InvalidMaskThreshold { node_id: String },
+    #[error("Colorize node `{node_id}` has a non-finite range")]
+    NonFiniteColorizeRange { node_id: String },
     #[error("Colorize node `{node_id}` requires a numeric input; `{input_node_id}` is DisplayOnly")]
     ColorizeRequiresNumericInput {
         node_id: String,
@@ -255,13 +261,35 @@ impl ComputeGraph {
                     reject_visual_input(node_id, rhs, &visual_nodes)?;
                     lhs_provenance.max(rhs_provenance)
                 }
-                ComputeNode::Mask { input, .. } => {
+                ComputeNode::Mask {
+                    input,
+                    threshold,
+                    id,
+                    ..
+                } => {
+                    if !threshold.is_finite() {
+                        return Err(ComputeGraphValidationError::InvalidMaskThreshold {
+                            node_id: id.clone(),
+                        });
+                    }
                     let input_provenance = input_provenance(&provenance_by_node, input);
                     reject_display_only(node_id, input, input_provenance)?;
                     reject_visual_input(node_id, input, &visual_nodes)?;
                     input_provenance
                 }
-                ComputeNode::Colorize { input, .. } => {
+                ComputeNode::Colorize {
+                    input, range, id, ..
+                } => {
+                    if range.iter().any(|value| !value.is_finite()) {
+                        return Err(ComputeGraphValidationError::NonFiniteColorizeRange {
+                            node_id: id.clone(),
+                        });
+                    }
+                    if range[0] >= range[1] {
+                        return Err(ComputeGraphValidationError::InvalidColorizeRange {
+                            node_id: id.clone(),
+                        });
+                    }
                     let input_provenance = input_provenance(&provenance_by_node, input);
                     if visual_nodes.contains(input)
                         && input_provenance != ValueProvenance::DisplayOnly
@@ -353,6 +381,42 @@ mod tests {
             source_id: source_id.to_owned(),
             interp: InterpMode::Bilinear,
         }
+    }
+
+    #[test]
+    fn validate_rejects_non_finite_and_degenerate_numeric_parameters() {
+        let mask = ComputeGraph {
+            output_node: "mask".into(),
+            nodes: vec![
+                sample("s", "field"),
+                ComputeNode::Mask {
+                    id: "mask".into(),
+                    input: "s".into(),
+                    condition: CompareOp::Gt,
+                    threshold: f32::NAN,
+                },
+            ],
+        };
+        assert!(matches!(
+            mask.validate(&sources(&[("field", ValueProvenance::NativeNumeric)])),
+            Err(ValidationError::InvalidMaskThreshold { .. })
+        ));
+        let colorize = ComputeGraph {
+            output_node: "color".into(),
+            nodes: vec![
+                sample("s", "field"),
+                ComputeNode::Colorize {
+                    id: "color".into(),
+                    input: "s".into(),
+                    palette: "turbo".into(),
+                    range: [1.0, 1.0],
+                },
+            ],
+        };
+        assert!(matches!(
+            colorize.validate(&sources(&[("field", ValueProvenance::NativeNumeric)])),
+            Err(ValidationError::InvalidColorizeRange { .. })
+        ));
     }
 
     #[test]

@@ -290,6 +290,26 @@ impl SourceRegistry {
         Ok(())
     }
 
+    /// Replace the visible immutable frame for an inference source.
+    pub fn replace_frame(
+        &mut self,
+        source_id: &str,
+        block: NumericBlockRef,
+    ) -> Result<(), SourceRegistryError> {
+        let source = self
+            .sources
+            .get_mut(source_id)
+            .ok_or_else(|| SourceRegistryError::NotFound(source_id.to_owned()))?;
+        if !matches!(source.spec, DataSourceSpec::InferenceTensor { .. }) {
+            return Err(SourceRegistryError::UnsupportedPayload(
+                source_id.to_owned(),
+            ));
+        }
+        source.blocks.clear();
+        source.blocks.push(block);
+        Ok(())
+    }
+
     pub fn store_block(
         &mut self,
         source_id: &str,

@@ -196,7 +196,8 @@ impl WorkerProcess for ScriptedWorker {
                 | "source_register"
                 | "block_acquire"
                 | "source_export_arrow"
-                | "compute_validate",
+                | "compute_validate"
+                | "inference_tensor_publish",
             ) => {
                 self.exit_next_poll = true;
             }
@@ -525,6 +526,7 @@ fn map_request_kinds_are_tracked_and_crash_as_worker_crashed() {
         "block_acquire",
         "source_export_arrow",
         "compute_validate",
+        "inference_tensor_publish",
     ]
     .into_iter()
     .enumerate()

@@ -492,6 +492,28 @@ pub struct BlockAcquireResult {
     pub cache_misses: u64,
 }
 
+/// Publishes one immutable local inference frame. The worker reads the payload from a local
+/// path so raw model output never travels inside a JSON envelope.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct InferenceTensorPublishRequest {
+    pub source_id: String,
+    pub frame_revision: u64,
+    pub payload_path: String,
+    pub width: u32,
+    pub height: u32,
+    pub bbox: MapBbox,
+    #[serde(default)]
+    pub little_endian_f32: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct InferenceTensorPublishResult {
+    pub request_id: u64,
+    pub source_id: String,
+    pub frame_revision: u64,
+    pub block: NumericBlockRef,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SourceExportArrowRequest {
     pub source_id: String,
@@ -506,6 +528,83 @@ pub struct SourceExportArrowResult {
     pub result_ref: ResultRef,
     pub provenance: ValueProvenance,
     pub decode_stats: DecodeStats,
+}
+
+/// Byte length of the OMBA v1 record header and the alignment of every record/payload.
+pub const OMBA_HEADER_LEN: u64 = 64;
+pub const OMBA_ALIGNMENT: u64 = 64;
+pub const OMBA_MAGIC: &[u8; 4] = b"OMBA";
+pub const OMBA_VERSION: u16 = 1;
+
+/// Validation error returned when an OMBA v1 record header does not match expectations.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum OmbaHeaderError {
+    #[error("invalid OMBA header: {0}")]
+    InvalidHeader(&'static str),
+    #[error("block identifier does not match the OMBA header")]
+    BlockIdMismatch,
+}
+
+/// Truncated little-endian SHA-256 prefix stored in an OMBA v1 header.
+pub fn omba_block_id_hash(block_id: &str) -> u64 {
+    let digest = Sha256::digest(block_id.as_bytes());
+    u64::from_le_bytes(
+        digest[..8]
+            .try_into()
+            .expect("SHA-256 has an 8-byte prefix"),
+    )
+}
+
+/// Encode a 64-byte OMBA v1 record header.
+pub fn encode_omba_header(block_id: &str, payload_len: u64) -> [u8; OMBA_HEADER_LEN as usize] {
+    let mut header = [0u8; OMBA_HEADER_LEN as usize];
+    header[0..4].copy_from_slice(OMBA_MAGIC);
+    header[4..6].copy_from_slice(&OMBA_VERSION.to_le_bytes());
+    header[6..8].copy_from_slice(&0u16.to_le_bytes());
+    header[8..16].copy_from_slice(&omba_block_id_hash(block_id).to_le_bytes());
+    header[16..24].copy_from_slice(&payload_len.to_le_bytes());
+    // Bytes 24..64 remain zero-filled.
+    header
+}
+
+/// Validate a 64-byte OMBA v1 header against the expected `block_id` and `payload_len`.
+pub fn validate_omba_header(
+    header: &[u8],
+    block_id: &str,
+    payload_len: u64,
+) -> Result<(), OmbaHeaderError> {
+    if header.len() != OMBA_HEADER_LEN as usize {
+        return Err(OmbaHeaderError::InvalidHeader("length"));
+    }
+    if &header[0..4] != OMBA_MAGIC {
+        return Err(OmbaHeaderError::InvalidHeader("magic"));
+    }
+    if u16::from_le_bytes([header[4], header[5]]) != OMBA_VERSION {
+        return Err(OmbaHeaderError::InvalidHeader("version"));
+    }
+    if u16::from_le_bytes([header[6], header[7]]) != 0 {
+        return Err(OmbaHeaderError::InvalidHeader("flags"));
+    }
+    if header[24..64].iter().any(|byte| *byte != 0) {
+        return Err(OmbaHeaderError::InvalidHeader("reserved bytes"));
+    }
+    let header_block_id_hash = u64::from_le_bytes(
+        header[8..16]
+            .try_into()
+            .expect("OMBA header hash field has a fixed length"),
+    );
+    if header_block_id_hash != omba_block_id_hash(block_id) {
+        return Err(OmbaHeaderError::BlockIdMismatch);
+    }
+    let header_byte_len = u64::from_le_bytes(
+        header[16..24]
+            .try_into()
+            .expect("OMBA header byte length has a fixed length"),
+    );
+    if header_byte_len != payload_len {
+        return Err(OmbaHeaderError::InvalidHeader("payload length"));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

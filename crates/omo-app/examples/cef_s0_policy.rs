@@ -261,6 +261,10 @@ wrap_scheme_handler_factory! {
         maplibre_script: String,
         maplibre_css: String,
         maplibre_assets: Option<Arc<MapLibreAssets>>,
+        wgsl_parity_script: String,
+        wgsl_decoders: String,
+        wgsl_sampling: String,
+        wgsl_compute: String,
         csp: CspResponseInterceptor,
     }
 
@@ -296,6 +300,12 @@ wrap_scheme_handler_factory! {
                     ("text/javascript", &maplibre_assets?.worker)
                 }
                 "omo-app://bundle/maplibre-gl.css" => ("text/css", &maplibre_assets?.css),
+                "omo-app://bundle/s0-wgsl-parity.js" => {
+                    ("text/javascript", &self.wgsl_parity_script)
+                }
+                "omo-app://bundle/wgsl/decoders.wgsl" => ("text/plain", &self.wgsl_decoders),
+                "omo-app://bundle/wgsl/sampling.wgsl" => ("text/plain", &self.wgsl_sampling),
+                "omo-app://bundle/wgsl/compute_graph.wgsl" => ("text/plain", &self.wgsl_compute),
                 _ => return None,
             };
             Some(S0BundleResourceHandler::new(
@@ -516,8 +526,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let blocked_port_requests = Arc::new(AtomicUsize::new(0));
     let host = CefMapHost::new(LoopbackSession::new(allowed_port, TOKEN)?);
     let maplibre_mode = command_line.has_switch(Some(&CefString::from("s0-maplibre"))) != 0;
-    let benchmark =
-        maplibre_mode || command_line.has_switch(Some(&CefString::from("s0-benchmark"))) != 0;
+    let wgsl_parity_mode = command_line.has_switch(Some(&CefString::from("s0-wgsl-parity"))) != 0;
+    let benchmark = maplibre_mode
+        || wgsl_parity_mode
+        || command_line.has_switch(Some(&CefString::from("s0-benchmark"))) != 0;
     let csp_only = command_line.has_switch(Some(&CefString::from("s0-bundle-csp-only"))) != 0;
     let maplibre_assets = if maplibre_mode {
         let directory = std::env::var_os("OMO_S0_MAPLIBRE_DIST")
@@ -533,7 +545,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         format!("<img src='http://127.0.0.1:{allowed_port}/v1/blocks/s0-smoke'>")
     };
-    let (html, benchmark_script, benchmark_css) = if maplibre_mode {
+    let (html, benchmark_script, benchmark_css) = if wgsl_parity_mode {
+        (
+            include_str!("../../../docs/009/evidence/s0-wgsl-parity.html").to_owned(),
+            String::new(),
+            String::new(),
+        )
+    } else if maplibre_mode {
         (
             include_str!("../../../docs/009/evidence/s0-maplibre-webgpu.html").to_owned(),
             String::new(),
@@ -580,6 +598,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         include_str!("../../../docs/009/evidence/s0-maplibre-webgpu-bench.js").to_owned(),
         include_str!("../../../docs/009/evidence/s0-maplibre-webgpu.css").to_owned(),
         maplibre_assets,
+        include_str!("../../../docs/009/evidence/s0-wgsl-parity.js").to_owned(),
+        include_str!("../../../web/omo-map-web/src/wgsl/decoders.wgsl").to_owned(),
+        include_str!("../../../web/omo-map-web/src/wgsl/sampling.wgsl").to_owned(),
+        include_str!("../../../web/omo-map-web/src/wgsl/compute_graph.wgsl").to_owned(),
         host.csp_interceptor().clone(),
     );
     let url = "omo-app://bundle/index.html".to_owned();
@@ -647,6 +669,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "S0_POLICY_RESULT mode={} url={url} allowed_authorization_seen={auth_seen} blocked_listener_hits={blocked_hits} denied_callbacks={denied_callbacks} denied_xhr={denied_xhr} denied_images={denied_images} denied_websockets={denied_websockets}",
         if csp_only {
             "bundle-csp-only"
+        } else if wgsl_parity_mode {
+            "wgsl-parity"
         } else if maplibre_mode {
             "maplibre-webgpu"
         } else if benchmark {

@@ -12,14 +12,15 @@ use std::{
 };
 
 use memmap2::Mmap;
-use omo_protocol::data_source::{BlockTransport, NumericBlockRef};
+use omo_protocol::data_source::{
+    BlockTransport, NumericBlockRef, OMBA_ALIGNMENT, OMBA_HEADER_LEN, OmbaHeaderError,
+    encode_omba_header, validate_omba_header,
+};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-const HEADER_LEN: u64 = 64;
-const ALIGNMENT: u64 = 64;
-const HEADER_MAGIC: &[u8; 4] = b"OMBA";
-const HEADER_VERSION: u16 = 1;
+const HEADER_LEN: u64 = OMBA_HEADER_LEN;
+const ALIGNMENT: u64 = OMBA_ALIGNMENT;
 /// Default soft cap for one writable arena segment.
 pub const DEFAULT_SOFT_CAP_BYTES: u64 = 256 * 1024 * 1024;
 
@@ -115,13 +116,7 @@ impl BlockArenaWriter {
         let next_len = record_start
             .checked_add(record_len)
             .ok_or(BlockArenaError::RecordTooLarge)?;
-        let mut header = [0u8; HEADER_LEN as usize];
-        header[0..4].copy_from_slice(HEADER_MAGIC);
-        header[4..6].copy_from_slice(&HEADER_VERSION.to_le_bytes());
-        header[6..8].copy_from_slice(&0u16.to_le_bytes());
-        header[8..16].copy_from_slice(&block_id_hash(block_id).to_le_bytes());
-        header[16..24].copy_from_slice(&payload_len.to_le_bytes());
-        // Bytes 24..64 are the reserved zero-filled header region.
+        let header = encode_omba_header(block_id, payload_len);
 
         let record_result = (|| -> io::Result<()> {
             segment.file.seek(SeekFrom::Start(segment.byte_len))?;
@@ -292,34 +287,10 @@ impl BlockArenaReader {
         let header_end =
             usize::try_from(header_end).map_err(|_| BlockArenaError::SliceOutOfBounds)?;
         let header = &mmap[header_start..header_end];
-        if &header[0..4] != HEADER_MAGIC {
-            return Err(BlockArenaError::InvalidHeader("magic"));
-        }
-        if u16::from_le_bytes([header[4], header[5]]) != HEADER_VERSION {
-            return Err(BlockArenaError::InvalidHeader("version"));
-        }
-        if u16::from_le_bytes([header[6], header[7]]) != 0 {
-            return Err(BlockArenaError::InvalidHeader("flags"));
-        }
-        if header[24..64].iter().any(|byte| *byte != 0) {
-            return Err(BlockArenaError::InvalidHeader("reserved bytes"));
-        }
-        let header_block_id_hash = u64::from_le_bytes(
-            header[8..16]
-                .try_into()
-                .expect("OMBA header hash field has a fixed length"),
-        );
-        if header_block_id_hash != block_id_hash(&block_ref.block_id) {
-            return Err(BlockArenaError::BlockIdMismatch);
-        }
-        let header_byte_len = u64::from_le_bytes(
-            header[16..24]
-                .try_into()
-                .expect("OMBA header byte length has a fixed length"),
-        );
-        if header_byte_len != byte_len {
-            return Err(BlockArenaError::InvalidHeader("payload length"));
-        }
+        validate_omba_header(header, &block_ref.block_id, byte_len).map_err(|err| match err {
+            OmbaHeaderError::InvalidHeader(reason) => BlockArenaError::InvalidHeader(reason),
+            OmbaHeaderError::BlockIdMismatch => BlockArenaError::BlockIdMismatch,
+        })?;
         let payload_start =
             usize::try_from(offset).map_err(|_| BlockArenaError::SliceOutOfBounds)?;
         let payload_end =
@@ -345,15 +316,6 @@ impl BlockArenaReader {
     pub fn arena_path(&self) -> &Path {
         &self.path
     }
-}
-
-fn block_id_hash(block_id: &str) -> u64 {
-    let digest = Sha256::digest(block_id.as_bytes());
-    u64::from_le_bytes(
-        digest[..8]
-            .try_into()
-            .expect("SHA-256 has an 8-byte prefix"),
-    )
 }
 
 fn aligned_record_len(payload_len: u64) -> Result<u64, BlockArenaError> {
@@ -479,7 +441,7 @@ mod tests {
         assert_eq!(u16::from_le_bytes([header[6], header[7]]), 0);
         assert_eq!(
             u64::from_le_bytes(header[8..16].try_into().unwrap()),
-            block_id_hash("block-abc")
+            omo_protocol::data_source::omba_block_id_hash("block-abc")
         );
         assert_eq!(
             u64::from_le_bytes(header[16..24].try_into().unwrap()),

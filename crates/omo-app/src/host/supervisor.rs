@@ -18,8 +18,26 @@ use serde_json::{Value, json};
 use thiserror::Error;
 use tokio::{runtime::Builder, sync::mpsc as async_mpsc, time};
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct WorkerEvent(pub Envelope<Value>);
+
+impl std::fmt::Debug for WorkerEvent {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut envelope = self.0.clone();
+        if let Some(token) = envelope
+            .body
+            .get_mut("local_http")
+            .and_then(Value::as_object_mut)
+            .and_then(|session| session.get_mut("token"))
+        {
+            *token = Value::String("[REDACTED]".into());
+        }
+        formatter
+            .debug_tuple("WorkerEvent")
+            .field(&envelope)
+            .finish()
+    }
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum EventDisposition {
@@ -632,6 +650,7 @@ fn is_tracked_request(kind: &str) -> bool {
             | "block_acquire"
             | "source_export_arrow"
             | "compute_validate"
+            | "inference_tensor_publish"
     )
 }
 
@@ -720,6 +739,10 @@ fn fail_active_and_restart<F: WorkerFactory>(
         stderr_ring,
     );
 }
+
+#[cfg(test)]
+#[path = "supervisor_tests.rs"]
+mod tests;
 
 fn spawn_and_bootstrap<F: WorkerFactory>(
     factory: &mut F,

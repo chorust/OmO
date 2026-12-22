@@ -18,6 +18,15 @@ pub struct DecodeOutput {
     pub stats: DecodeStats,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PixelDecodeStatus {
+    Valid,
+    AlphaZero,
+    NoData,
+    RejectedDist,
+    RejectedIsolated,
+}
+
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
 pub enum DecodeError {
     #[error("decoder specification is invalid: {0}")]
@@ -36,6 +45,15 @@ pub fn decode(
     width: usize,
     height: usize,
 ) -> Result<DecodeOutput, DecodeError> {
+    decode_classified(spec, input, width, height).map(|(output, _)| output)
+}
+
+pub fn decode_classified(
+    spec: &ValueDecoderSpec,
+    input: DecoderInput,
+    width: usize,
+    height: usize,
+) -> Result<(DecodeOutput, Vec<PixelDecodeStatus>), DecodeError> {
     spec.validate().map_err(DecodeError::InvalidSpec)?;
     let total = width
         .checked_mul(height)
@@ -48,6 +66,7 @@ pub fn decode(
         total_px: total as u64,
         ..DecodeStats::default()
     };
+    let mut statuses = Vec::with_capacity(total);
     let values = match (spec, input) {
         (
             ValueDecoderSpec::IdentityFloat {
@@ -64,11 +83,18 @@ pub fn decode(
             raw.into_iter()
                 .map(|v| {
                     let decoded = if !v.is_finite() || no_data.is_some_and(|n| v == n) {
+                        statuses.push(PixelDecodeStatus::NoData);
                         f32::NAN
                     } else {
-                        v * scale + offset
+                        let value = v * scale + offset;
+                        if value.is_finite() {
+                            stats.valid_px += 1;
+                            statuses.push(PixelDecodeStatus::Valid);
+                        } else {
+                            statuses.push(PixelDecodeStatus::NoData);
+                        }
+                        value
                     };
-                    stats.valid_px += u64::from(decoded.is_finite());
                     decoded
                 })
                 .collect()
@@ -89,11 +115,18 @@ pub fn decode(
                 .map(|bits| {
                     let v = f16_to_f32(bits);
                     let decoded = if !v.is_finite() || no_data.is_some_and(|n| v == n) {
+                        statuses.push(PixelDecodeStatus::NoData);
                         f32::NAN
                     } else {
-                        v * scale + offset
+                        let value = v * scale + offset;
+                        if value.is_finite() {
+                            stats.valid_px += 1;
+                            statuses.push(PixelDecodeStatus::Valid);
+                        } else {
+                            statuses.push(PixelDecodeStatus::NoData);
+                        }
+                        value
                     };
-                    stats.valid_px += u64::from(decoded.is_finite());
                     decoded
                 })
                 .collect()
@@ -114,12 +147,15 @@ pub fn decode(
                 .map(|[r, g, b, a]| {
                     if a == 0 {
                         stats.alpha_zero_px += 1;
+                        statuses.push(PixelDecodeStatus::AlphaZero);
                         return f32::NAN;
                     }
                     if no_data_rgb.is_some_and(|nd| nd == [r, g, b]) {
+                        statuses.push(PixelDecodeStatus::NoData);
                         return f32::NAN;
                     }
                     stats.valid_px += 1;
+                    statuses.push(PixelDecodeStatus::Valid);
                     *offset
                         + f32::from(r) * weights[0]
                         + f32::from(g) * weights[1]
@@ -139,7 +175,14 @@ pub fn decode(
             if pixels.len() != total {
                 return Err(mismatch(pixels.len()));
             }
-            let (mut values, rejected) = palette(stops, *metric, *max_dist, &pixels, &mut stats);
+            let (mut values, rejected) = palette(
+                stops,
+                *metric,
+                *max_dist,
+                &pixels,
+                &mut stats,
+                &mut statuses,
+            );
             stats.rejected_dist_px = rejected;
             if *reject_isolated_px {
                 let before = values.clone();
@@ -166,6 +209,7 @@ pub fn decode(
                     }
                     if neighbors < 2 {
                         values[idx] = f32::NAN;
+                        statuses[idx] = PixelDecodeStatus::RejectedIsolated;
                         stats.rejected_isolated_px += 1;
                     }
                 }
@@ -180,7 +224,7 @@ pub fn decode(
         }
         _ => return Err(DecodeError::InputFormatMismatch),
     };
-    Ok(DecodeOutput { values, stats })
+    Ok((DecodeOutput { values, stats }, statuses))
 }
 
 fn palette(
@@ -189,6 +233,7 @@ fn palette(
     max_dist: f32,
     pixels: &[[u8; 4]],
     stats: &mut DecodeStats,
+    statuses: &mut Vec<PixelDecodeStatus>,
 ) -> (Vec<f32>, u64) {
     let stop_colors: Vec<[f64; 3]> = stops.iter().map(|s| color_space(s.rgb, metric)).collect();
     let mut rejected = 0;
@@ -197,6 +242,7 @@ fn palette(
         .map(|&[r, g, b, a]| {
             if a == 0 {
                 stats.alpha_zero_px += 1;
+                statuses.push(PixelDecodeStatus::AlphaZero);
                 return f32::NAN;
             }
             let color = color_space([r, g, b], metric);
@@ -217,8 +263,10 @@ fn palette(
             }
             if best_dist.sqrt() > f64::from(max_dist) {
                 rejected += 1;
+                statuses.push(PixelDecodeStatus::RejectedDist);
                 f32::NAN
             } else {
+                statuses.push(PixelDecodeStatus::Valid);
                 best_value
             }
         })
