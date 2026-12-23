@@ -12,6 +12,7 @@ use crate::result_ref::ResultLimits;
 pub struct Product {
     pub provider: String,
     pub model: String,
+    #[serde(default)]
     pub open_meteo_domain: String,
 }
 
@@ -76,6 +77,7 @@ pub struct RegularGridParams {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct GridSpec {
     pub kind: String,
+    #[serde(default)]
     pub duckomo_domain: String,
     pub points: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -135,6 +137,45 @@ impl SpatialLayout {
     }
 }
 
+/// One piecewise lead-time stride segment (`until_h` inclusive, step `step_h` hours).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct LeadStepSpec {
+    pub until_h: u32,
+    pub step_h: u32,
+}
+
+/// Read-only Icechunk v2 forecast source layout served via `duckice`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct IcechunkLayout {
+    /// Direct anonymous HTTPS Icechunk v2 repository URI (mutually exclusive with STAC).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_uri: Option<String>,
+    /// Explicit STAC catalog root URL paired with `collection_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog_url: Option<String>,
+    /// STAC collection ID paired with `catalog_url`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collection_id: Option<String>,
+    /// Optional pinned Icechunk snapshot ID; `None` resolves `main` once per execution.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_id: Option<String>,
+    /// Required for 5D statistical forecasts (e.g. WeatherNext 3 `mean`, `p50`); `None` for 4D.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub statistic: Option<String>,
+    /// Advisory statistic labels supported by this 5D product.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub available_statistics: Vec<String>,
+    /// First published lead hour (`0` for GFS, `1` for WeatherNext 3).
+    #[serde(default)]
+    pub first_lead_h: u32,
+    /// Optional piecewise lead-time step schedule; empty defaults to uniform 1-hour steps.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lead_steps: Vec<LeadStepSpec>,
+    /// Optional pinned default UTC initialization time (RFC 3339 ending in `Z`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_init_time_utc: Option<String>,
+}
+
 /// One `omo-catalog/1` entry. Field names match `contracts/catalog.md`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CatalogEntry {
@@ -145,6 +186,8 @@ pub struct CatalogEntry {
     pub layout: DataLayout,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archive_layout: Option<ArchiveLayout>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icechunk_layout: Option<IcechunkLayout>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spatial_layout: Option<SpatialLayout>,
     pub grid: GridSpec,
@@ -287,8 +330,72 @@ pub struct SqlSessionResult {
     pub views: Vec<String>,
 }
 
+/// Request STAC catalog discovery via `icechunk_catalog(catalog_url)`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct IcechunkCatalogListRequest {
+    pub catalog_url: String,
+}
+
+/// One discovered STAC collection row from `icechunk_catalog`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct IcechunkCatalogItem {
+    pub catalog_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collection_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_uri: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grid_hint: Option<String>,
+    #[serde(default)]
+    pub time_axes: Vec<String>,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct IcechunkCatalogListResult {
+    pub catalog_url: String,
+    pub entries: Vec<IcechunkCatalogItem>,
+}
+
+/// Request variable hints for one STAC collection via `icechunk_variables`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct IcechunkVariablesListRequest {
+    pub catalog_url: String,
+    pub collection_id: String,
+}
+
+/// One discovered variable row from `icechunk_variables`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct IcechunkVariableItem {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variable: Option<String>,
+    #[serde(default)]
+    pub dimensions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub units: Option<String>,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct IcechunkVariablesListResult {
+    pub catalog_url: String,
+    pub collection_id: String,
+    pub variables: Vec<IcechunkVariableItem>,
+}
+
 pub const CATALOG_SCHEMA: &str = "omo-catalog/1";
-const KNOWN_LAYOUTS: &[&str] = &["data_run", "archive_om"];
+pub const ICECHUNK_LAYOUT_KIND: &str = "icechunk_forecast";
+const KNOWN_LAYOUTS: &[&str] = &["data_run", "archive_om", ICECHUNK_LAYOUT_KIND];
 const KNOWN_GRIDS: &[&str] = &["reduced_gaussian_o1280", "regular_latlon"];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -316,6 +423,8 @@ pub enum CatalogValidationError {
     InvalidSpatialLayout { detail: String },
     #[error("invalid archive_layout: {detail}")]
     InvalidArchiveLayout { detail: String },
+    #[error("invalid icechunk_layout: {detail}")]
+    InvalidIcechunkLayout { detail: String },
     #[error("default window {start}–{end} h is outside the declared cycle horizons")]
     WindowOutsideHorizons { start: u32, end: u32 },
     #[error("catalog has no entries")]
@@ -455,6 +564,218 @@ fn validate_archive_entry(
     Ok(())
 }
 
+/// Validate an anonymous `https://` URL: rejects empty/whitespace/control characters,
+/// URL fragments (`#`), embedded authority credentials (`@`), and common secret query parameters.
+pub fn validate_anonymous_https_url(url: &str, field: &str) -> Result<(), String> {
+    if url.trim().is_empty()
+        || url
+            .bytes()
+            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+    {
+        return Err(format!(
+            "{field} must not be empty or contain whitespace/control characters"
+        ));
+    }
+    if url.contains('#') {
+        return Err(format!("{field} must not contain a URL fragment (#)"));
+    }
+    let Some(rest) = url.strip_prefix("https://") else {
+        return Err(format!("{field} must use https://"));
+    };
+    let authority = rest.split(['/', '?']).next().unwrap_or_default();
+    if authority.is_empty() || authority.contains('@') {
+        return Err(format!(
+            "{field} must have a host and must not embed credentials"
+        ));
+    }
+    if crate::data_source::has_secret_query_parameter(url) {
+        return Err(format!("{field} must not contain secret query parameters"));
+    }
+    Ok(())
+}
+
+impl CatalogEntry {
+    /// Validate a dynamically constructed Icechunk entry (STAC discovery or direct HTTPS URI).
+    ///
+    /// Unlike static entries in `catalog/products.json`, dynamically discovered Icechunk entries
+    /// may omit static grid dimensions (`points == 0` with all `nx..dlon` set to `None`) because
+    /// coordinates are discovered from the store at read time.
+    pub fn validate_icechunk_dynamic(&self) -> Result<(), CatalogValidationError> {
+        if self.layout.kind != ICECHUNK_LAYOUT_KIND {
+            return Err(CatalogValidationError::UnknownLayout {
+                kind: self.layout.kind.clone(),
+            });
+        }
+        let icechunk = self.icechunk_layout.as_ref().ok_or_else(|| {
+            CatalogValidationError::InvalidIcechunkLayout {
+                detail: format!("{} is missing icechunk_layout", self.id),
+            }
+        })?;
+        validate_icechunk_entry(self, icechunk, false)
+    }
+}
+
+fn validate_icechunk_entry(
+    entry: &CatalogEntry,
+    icechunk: &IcechunkLayout,
+    require_static_grid: bool,
+) -> Result<(), CatalogValidationError> {
+    let invalid = |detail: String| CatalogValidationError::InvalidIcechunkLayout { detail };
+    let has_repo = icechunk.repo_uri.as_deref().is_some();
+    let has_catalog = icechunk.catalog_url.as_deref().is_some();
+    let has_collection = icechunk.collection_id.as_deref().is_some();
+    match (has_repo, has_catalog, has_collection) {
+        (true, false, false) => {
+            let repo = icechunk.repo_uri.as_deref().unwrap_or_default();
+            validate_anonymous_https_url(repo, &format!("{} icechunk_layout.repo_uri", entry.id))
+                .map_err(invalid)?;
+        }
+        (false, true, true) => {
+            let catalog_url = icechunk.catalog_url.as_deref().unwrap_or_default();
+            let collection_id = icechunk.collection_id.as_deref().unwrap_or_default();
+            validate_anonymous_https_url(
+                catalog_url,
+                &format!("{} icechunk_layout.catalog_url", entry.id),
+            )
+            .map_err(invalid)?;
+            if collection_id.trim().is_empty() {
+                return Err(invalid(format!(
+                    "{} icechunk_layout.collection_id must not be blank",
+                    entry.id
+                )));
+            }
+        }
+        _ => {
+            return Err(invalid(format!(
+                "{} icechunk_layout must specify either repo_uri or both catalog_url and collection_id",
+                entry.id
+            )));
+        }
+    }
+    if let Some(snapshot_id) = &icechunk.snapshot_id
+        && snapshot_id.trim().is_empty()
+    {
+        return Err(invalid(format!(
+            "{} icechunk_layout.snapshot_id must not be blank",
+            entry.id
+        )));
+    }
+    if let Some(statistic) = &icechunk.statistic {
+        if statistic.trim().is_empty() {
+            return Err(invalid(format!(
+                "{} icechunk_layout.statistic must not be blank",
+                entry.id
+            )));
+        }
+        if !icechunk.available_statistics.is_empty()
+            && !icechunk
+                .available_statistics
+                .iter()
+                .any(|item| item == statistic)
+        {
+            return Err(invalid(format!(
+                "{} icechunk_layout.statistic `{statistic}` is not listed in available_statistics",
+                entry.id
+            )));
+        }
+    } else if !icechunk.available_statistics.is_empty() {
+        return Err(invalid(format!(
+            "{} declares available_statistics without a default statistic",
+            entry.id
+        )));
+    }
+    if let Some(default_init) = &icechunk.default_init_time_utc
+        && (!default_init.ends_with('Z') || crate::utc::parse_utc_rfc3339(default_init).is_none())
+    {
+        return Err(invalid(format!(
+            "{} icechunk_layout.default_init_time_utc must be RFC 3339 UTC ending in Z",
+            entry.id
+        )));
+    }
+    if !icechunk.lead_steps.is_empty() {
+        let mut prev_until = None;
+        for step in &icechunk.lead_steps {
+            if step.step_h == 0 {
+                return Err(invalid(format!(
+                    "{} icechunk_layout.lead_steps step_h must be positive",
+                    entry.id
+                )));
+            }
+            if let Some(prev) = prev_until
+                && step.until_h <= prev
+            {
+                return Err(invalid(format!(
+                    "{} icechunk_layout.lead_steps until_h must be strictly increasing",
+                    entry.id
+                )));
+            }
+            prev_until = Some(step.until_h);
+        }
+        if prev_until.is_some_and(|last| last < icechunk.first_lead_h) {
+            return Err(invalid(format!(
+                "{} icechunk_layout.lead_steps must cover first_lead_h",
+                entry.id
+            )));
+        }
+    }
+    let max_horizon = entry.cycles.values().copied().max().unwrap_or(0);
+    let [start, end] = entry.default_window_h;
+    if entry.cycles.is_empty()
+        || start < icechunk.first_lead_h
+        || start > end
+        || end > max_horizon
+    {
+        return Err(CatalogValidationError::WindowOutsideHorizons { start, end });
+    }
+    if entry.grid.kind != "regular_latlon" {
+        return Err(invalid(format!(
+            "{} icechunk grid kind must be regular_latlon",
+            entry.id
+        )));
+    }
+    match (
+        entry.grid.nx,
+        entry.grid.ny,
+        entry.grid.lat0,
+        entry.grid.lon0,
+        entry.grid.dlat,
+        entry.grid.dlon,
+    ) {
+        (Some(nx), Some(ny), Some(lat0), Some(lon0), Some(dlat), Some(dlon)) => {
+            let points = u64::from(nx).checked_mul(u64::from(ny));
+            if nx == 0
+                || ny == 0
+                || !lat0.is_finite()
+                || !lon0.is_finite()
+                || !dlat.is_finite()
+                || dlat <= 0.0
+                || !dlon.is_finite()
+                || dlon <= 0.0
+                || points != Some(entry.grid.points)
+            {
+                return Err(invalid(format!(
+                    "{} regular_latlon parameters are invalid or nx * ny differs from points",
+                    entry.id
+                )));
+            }
+        }
+        (None, None, None, None, None, None) if !require_static_grid && entry.grid.points == 0 => {}
+        _ => {
+            return Err(invalid(format!(
+                "{} icechunk grid is missing regular_latlon parameters",
+                entry.id
+            )));
+        }
+    }
+    if entry.attribution.is_empty() {
+        return Err(invalid(format!(
+            "{} icechunk entry attribution must not be empty",
+            entry.id
+        )));
+    }
+    Ok(())
+}
+
 impl CatalogDocument {
     pub fn parse(text: &str) -> Result<Self, CatalogValidationError> {
         let raw: RawCatalogDocument = serde_json::from_str(text)
@@ -484,6 +805,11 @@ impl CatalogDocument {
                 detail: "the default catalog entry must use data_run".to_owned(),
             });
         }
+        if defaults[0].layout.kind == ICECHUNK_LAYOUT_KIND {
+            return Err(CatalogValidationError::InvalidIcechunkLayout {
+                detail: "the default catalog entry must use data_run".to_owned(),
+            });
+        }
         for entry in &raw.entries {
             if !KNOWN_LAYOUTS.contains(&entry.layout.kind.as_str()) {
                 return Err(CatalogValidationError::UnknownLayout {
@@ -497,6 +823,14 @@ impl CatalogDocument {
                     }
                 })?;
                 validate_archive_entry(entry, archive)?;
+            }
+            if entry.layout.kind == ICECHUNK_LAYOUT_KIND {
+                let icechunk = entry.icechunk_layout.as_ref().ok_or_else(|| {
+                    CatalogValidationError::InvalidIcechunkLayout {
+                        detail: format!("{} is missing icechunk_layout", entry.id),
+                    }
+                })?;
+                validate_icechunk_entry(entry, icechunk, true)?;
             }
             if let Some(spatial) = &entry.spatial_layout {
                 if spatial.kind != SPATIAL_LAYOUT_KIND {

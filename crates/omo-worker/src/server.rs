@@ -110,6 +110,12 @@ pub trait WorkerBackend: Send + 'static {
     fn sql_session(&mut self, _body: &Value) -> Result<Value, BackendError> {
         Err("sql_session is unavailable".into())
     }
+    fn icechunk_catalog_list(&mut self, _body: &Value) -> Result<Value, BackendError> {
+        Err("icechunk_catalog_list is unavailable".into())
+    }
+    fn icechunk_variables_list(&mut self, _body: &Value) -> Result<Value, BackendError> {
+        Err("icechunk_variables_list is unavailable".into())
+    }
     fn export(&mut self, _body: &Value) -> Result<Value, BackendError> {
         Err("export is unavailable".into())
     }
@@ -405,6 +411,8 @@ where
                         "resolve_run" => engine.resolve_run(&body),
                         "series" => engine.series(&body),
                         "sql_session" => engine.sql_session(&body),
+                        "icechunk_catalog_list" => engine.icechunk_catalog_list(&body),
+                        "icechunk_variables_list" => engine.icechunk_variables_list(&body),
                         "map_load_field" => engine.map_load_field(&body),
                         "map_render_tiles" => engine.map_render_tiles(&body),
                         "map_inspect" => engine.map_inspect(&body),
@@ -548,7 +556,12 @@ fn is_feature_009_request(kind: &str) -> bool {
 fn is_plain_result_request(kind: &str) -> bool {
     matches!(
         kind,
-        "catalog_check" | "resolve_run" | "series" | "sql_session"
+        "catalog_check"
+            | "resolve_run"
+            | "series"
+            | "sql_session"
+            | "icechunk_catalog_list"
+            | "icechunk_variables_list"
     ) || is_map_request(kind)
         || is_feature_004_request(kind)
         || is_feature_009_request(kind)

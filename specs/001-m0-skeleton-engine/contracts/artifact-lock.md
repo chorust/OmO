@@ -60,9 +60,12 @@ Rules:
   directories and metadata files may retain their umask mode, but are inaccessible through the
   owner-only root. This prevents other OS users from replacing the verified file during that
   interval. The configured cache is user-owned; protection against a malicious process running
-  as the same user is outside the threat model. Built-in community loading and unsigned loading
-  stay disabled; custom repository access is forbidden after Duckomo loads. Unsigned entries
-  must not carry community signing material.
+  as the same user is outside the threat model. Built-in community loading stays disabled, and
+  unsigned loading stays disabled unless another explicitly configured, SHA-256-locked extension
+  on the same connection (e.g., `duckice` on `github-release-unsigned`) requires an open-time
+  unsigned bootstrap window (in which case `allow_unsigned_extensions` is closed to `false` and
+  verified before `lock_configuration = true`); custom repository access is forbidden after
+  extension loading completes. Unsigned entries must not carry community signing material.
 - `golden.result_sha256` is the deterministic IEEE-754 big-endian SHA-256 over the first 64
   sorted float32 values of `fixtures/om/chmi-aladin-cz-hsurf.om` (computed by
   `scripts/hash-golden-oracle.py` and verified on `linux_arm64`). Under Constitution 1.3.0

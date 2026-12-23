@@ -324,7 +324,7 @@ fn validate_tile_url_template(template: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn has_secret_query_parameter(template: &str) -> bool {
+pub(crate) fn has_secret_query_parameter(template: &str) -> bool {
     let Some((_, query_and_fragment)) = template.split_once('?') else {
         return false;
     };
@@ -454,6 +454,10 @@ pub struct NumericBlockRef {
     pub decoder: ValueDecoderSpec,
     pub transport: BlockTransport,
     pub content_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_object: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

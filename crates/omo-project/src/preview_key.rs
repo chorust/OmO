@@ -60,6 +60,10 @@ pub struct MapPreviewKey {
     pub catalog_entry_id: String,
     pub catalog_version: String,
     pub run_ref: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icechunk_snapshot_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icechunk_statistic: Option<String>,
     pub valid_time_utc: String,
     pub color_palette: String,
     /// `f64::to_bits` of `(min, max)` after `-0.0 -> 0.0` normalisation.

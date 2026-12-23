@@ -79,6 +79,7 @@ pub struct MapBbox {
 pub enum SourceLayout {
     DataSpatial,
     DataRun,
+    Icechunk,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

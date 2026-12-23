@@ -33,6 +33,8 @@ fn generation_arena_round_trips_raw_scalar_tile_without_loose_rgba_files() {
         },
         transport,
         content_sha256,
+        source_object: None,
+        snapshot_id: None,
     };
     let reader = BlockArenaReader::open(&block).unwrap();
     assert_eq!(reader.bytes(), bytes);

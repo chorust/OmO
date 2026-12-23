@@ -10,11 +10,13 @@ use nsh_base::{button, input};
 use nsh_core::prelude::*;
 use omo_project::stations::{ColumnMapping, StationSnapshot};
 use omo_protocol::{
+    map::MapRunSelector,
     messages::parse_fail_kind,
     result_ref::{ResultLimits, ResultRef},
     series::{
-        CatalogCheckResult, CatalogEntry, LeadWindow, Readiness, RunSelector, SeriesRequest,
-        SeriesResultBody,
+        CatalogCheckResult, CatalogEntry, ICECHUNK_LAYOUT_KIND, IcechunkCatalogItem,
+        IcechunkCatalogListResult, IcechunkVariableItem, IcechunkVariablesListResult, LeadWindow,
+        Readiness, RunSelector, SeriesRequest, SeriesResultBody,
     },
 };
 use serde_json::{Value, json};
@@ -24,8 +26,11 @@ use crate::host::{
     project_io,
     runtime::EngineHandle,
     series_host::{
-        CatalogFile, MAX_PIVOT_STATIONS, StationImportDraft, StationMatchInfo, add_hours_iso,
-        build_m1_sidecar_json, clamp_view_window, load_catalog, now_utc_iso, pivot_series_sql,
+        CatalogFile, DEFAULT_ICECHUNK_STATISTICS, DEFAULT_STAC_CATALOG_URL, MAX_PIVOT_STATIONS,
+        StationImportDraft, StationMatchInfo, add_hours_iso, apply_icechunk_overrides,
+        build_direct_icechunk_entry, build_m1_sidecar_json, build_stac_catalog_entry,
+        clamp_view_window, format_catalog_summary, load_catalog, now_utc_iso,
+        parse_icechunk_map_run_selector, parse_icechunk_run_selector, pivot_series_sql,
         read_matches_arrow,
     },
 };
@@ -36,20 +41,38 @@ const SERIES_LIMITS: ResultLimits = ResultLimits {
     bytes: 256 * 1024 * 1024,
 };
 
+/// Structured identity of the inputs behind a computed series result (collision-free).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct SeriesInputKey {
+    pub stations_sha256: String,
+    pub entry_id: String,
+    pub window_start: String,
+    pub window_end: String,
+    pub max_distance: String,
+    pub icechunk_init_time: String,
+    pub icechunk_snapshot_id: String,
+    pub icechunk_statistic: String,
+}
+
 /// Immutable description of the inputs behind a received series result.
 #[derive(Clone, PartialEq)]
 pub(super) struct SeriesOutcome {
     pub body: SeriesResultBody,
     pub matches: Vec<StationMatchInfo>,
-    pub key: String,
+    pub key: SeriesInputKey,
     pub result_id: String,
     pub entry_id: String,
 }
 
 enum Pending {
     Catalog(String),
-    Series { result_id: String, key: String },
+    Series {
+        result_id: String,
+        key: SeriesInputKey,
+    },
     SqlSession,
+    StacCatalog,
+    StacVariables(String),
 }
 
 #[derive(Clone)]
@@ -64,8 +87,20 @@ pub(super) struct SeriesController {
     plot_input: Signal<Option<PlotInput>>,
     stale_result: Signal<Option<String>>,
     pub catalog: Signal<Option<CatalogFile>>,
+    pub custom_entries: Signal<Vec<CatalogEntry>>,
     pub selected_entry: Signal<String>,
     pub readiness: Signal<HashMap<String, Readiness>>,
+    pub icechunk_init_time: Signal<String>,
+    pub icechunk_snapshot_id: Signal<String>,
+    pub icechunk_statistic: Signal<String>,
+    pub stac_catalog_url: Signal<String>,
+    pub stac_collections: Signal<Vec<IcechunkCatalogItem>>,
+    pub stac_selected_collection: Signal<String>,
+    pub stac_variables: Signal<Vec<IcechunkVariableItem>>,
+    pub stac_status: Signal<String>,
+    pub direct_repo_uri: Signal<String>,
+    pub direct_variable: Signal<String>,
+    pub direct_statistic: Signal<String>,
     pub draft: Signal<Option<StationImportDraft>>,
     pub snapshot: Signal<Option<StationSnapshot>>,
     pub stations_path: Signal<Option<PathBuf>>,
@@ -105,8 +140,20 @@ impl SeriesController {
             plot_input,
             stale_result,
             catalog: signal(None),
+            custom_entries: signal(Vec::new()),
             selected_entry: signal(String::new()),
             readiness: signal(HashMap::new()),
+            icechunk_init_time: signal(String::new()),
+            icechunk_snapshot_id: signal(String::new()),
+            icechunk_statistic: signal(String::new()),
+            stac_catalog_url: signal(DEFAULT_STAC_CATALOG_URL.to_owned()),
+            stac_collections: signal(Vec::new()),
+            stac_selected_collection: signal(String::new()),
+            stac_variables: signal(Vec::new()),
+            stac_status: signal(String::new()),
+            direct_repo_uri: signal(String::new()),
+            direct_variable: signal(String::new()),
+            direct_statistic: signal(String::new()),
             draft: signal(None),
             snapshot: signal(None),
             stations_path: signal(None),
@@ -163,11 +210,98 @@ impl SeriesController {
         id
     }
 
+    pub fn all_entries(&self) -> Vec<CatalogEntry> {
+        let mut entries = self
+            .catalog
+            .get_untracked()
+            .map(|catalog| catalog.entries)
+            .unwrap_or_default();
+        entries.extend(self.custom_entries.get_untracked());
+        entries
+    }
+
     pub fn selected_catalog_entry(&self) -> Option<CatalogEntry> {
         let id = self.selected_entry.get_untracked();
-        self.catalog
+        let entry = self
+            .catalog
             .get_untracked()
             .and_then(|catalog| catalog.entry_by_id(&id).cloned())
+            .or_else(|| {
+                self.custom_entries
+                    .get_untracked()
+                    .into_iter()
+                    .find(|entry| entry.id == id)
+            })?;
+        Some(apply_icechunk_overrides(
+            &entry,
+            &self.icechunk_snapshot_id.get_untracked(),
+            &self.icechunk_statistic.get_untracked(),
+        ))
+    }
+
+    pub fn selected_catalog_entry_tracked(&self) -> Option<CatalogEntry> {
+        let id = self.selected_entry.get();
+        let entry = self
+            .catalog
+            .get()
+            .and_then(|catalog| catalog.entry_by_id(&id).cloned())
+            .or_else(|| {
+                self.custom_entries
+                    .get()
+                    .into_iter()
+                    .find(|entry| entry.id == id)
+            })?;
+        Some(apply_icechunk_overrides(
+            &entry,
+            &self.icechunk_snapshot_id.get(),
+            &self.icechunk_statistic.get(),
+        ))
+    }
+
+    pub fn icechunk_map_run_selector(&self) -> Result<MapRunSelector, String> {
+        parse_icechunk_map_run_selector(&self.icechunk_init_time.get_untracked())
+    }
+
+    pub fn select_entry(&self, entry: &CatalogEntry) {
+        self.window_start.set(entry.default_window_h[0].to_string());
+        self.window_end.set(entry.default_window_h[1].to_string());
+        self.max_distance.set(entry.max_distance_m.to_string());
+        if let Some(ice) = &entry.icechunk_layout {
+            self.icechunk_statistic
+                .set(ice.statistic.clone().unwrap_or_default());
+            self.icechunk_snapshot_id
+                .set(ice.snapshot_id.clone().unwrap_or_default());
+            self.icechunk_init_time
+                .set(ice.default_init_time_utc.clone().unwrap_or_default());
+        } else {
+            self.icechunk_statistic.set(String::new());
+            self.icechunk_snapshot_id.set(String::new());
+            self.icechunk_init_time.set(String::new());
+        }
+        self.selected_entry.set(entry.id.clone());
+    }
+
+    pub fn cycle_statistic(&self) {
+        let Some(entry) = self.selected_catalog_entry() else {
+            return;
+        };
+        let Some(ice) = &entry.icechunk_layout else {
+            return;
+        };
+        let options: Vec<String> = if ice.available_statistics.is_empty() {
+            DEFAULT_ICECHUNK_STATISTICS
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect()
+        } else {
+            ice.available_statistics.clone()
+        };
+        let current = self.icechunk_statistic.get_untracked();
+        let next = options
+            .iter()
+            .position(|stat| stat == &current)
+            .map_or(0, |index| (index + 1) % options.len());
+        self.icechunk_statistic.set(options[next].clone());
     }
 
     fn parsed_window(&self) -> Result<LeadWindow, String> {
@@ -200,18 +334,21 @@ impl SeriesController {
     }
 
     /// Key identifying the inputs a result would be computed from (research R-05).
-    pub fn current_key(&self) -> String {
-        format!(
-            "{}|{}|{}|{}|{}",
-            self.snapshot
+    pub fn current_key(&self) -> SeriesInputKey {
+        SeriesInputKey {
+            stations_sha256: self
+                .snapshot
                 .get()
                 .map(|snapshot| snapshot.content_sha256)
                 .unwrap_or_default(),
-            self.selected_entry.get(),
-            self.window_start.get(),
-            self.window_end.get(),
-            self.max_distance.get(),
-        )
+            entry_id: self.selected_entry.get(),
+            window_start: self.window_start.get(),
+            window_end: self.window_end.get(),
+            max_distance: self.max_distance.get(),
+            icechunk_init_time: self.icechunk_init_time.get(),
+            icechunk_snapshot_id: self.icechunk_snapshot_id.get(),
+            icechunk_statistic: self.icechunk_statistic.get(),
+        }
     }
 
     pub fn is_ready(&self, entry_id: &str) -> bool {
@@ -223,26 +360,34 @@ impl SeriesController {
 
     // ---- catalog readiness -------------------------------------------------------------
 
-    pub fn check_all(&self) {
-        let Some(catalog) = self.catalog.get_untracked() else {
+    pub fn check_entry(&self, entry: CatalogEntry) {
+        if !self.worker_ready.get_untracked() {
             return;
-        };
+        }
+        let request_id = self.next_request_id();
+        self.pending
+            .borrow_mut()
+            .insert(request_id, Pending::Catalog(entry.id.clone()));
+        if let Err(error) = self.engine.send_request(
+            JOB_ID,
+            request_id,
+            "catalog_check",
+            json!({ "entry": entry }),
+        ) {
+            self.pending.borrow_mut().remove(&request_id);
+            self.status
+                .set(format!("Could not request catalog readiness: {error}"));
+        }
+    }
+
+    pub fn check_all(&self) {
+        let entries = self.all_entries();
+        if entries.is_empty() {
+            return;
+        }
         self.readiness.set(HashMap::new());
-        for entry in catalog.entries {
-            let request_id = self.next_request_id();
-            self.pending
-                .borrow_mut()
-                .insert(request_id, Pending::Catalog(entry.id.clone()));
-            if let Err(error) = self.engine.send_request(
-                JOB_ID,
-                request_id,
-                "catalog_check",
-                json!({ "entry": entry }),
-            ) {
-                self.pending.borrow_mut().remove(&request_id);
-                self.status
-                    .set(format!("Could not request catalog readiness: {error}"));
-            }
+        for entry in entries {
+            self.check_entry(entry);
         }
     }
 
@@ -254,23 +399,132 @@ impl SeriesController {
     }
 
     pub fn cycle_entry(&self) {
-        let Some(catalog) = self.catalog.get_untracked() else {
-            return;
-        };
-        if catalog.entries.is_empty() {
+        let entries = self.all_entries();
+        if entries.is_empty() {
             return;
         }
         let current = self.selected_entry.get_untracked();
-        let index = catalog
-            .entries
+        let index = entries
             .iter()
             .position(|entry| entry.id == current)
-            .map_or(0, |index| (index + 1) % catalog.entries.len());
-        let entry = &catalog.entries[index];
-        self.window_start.set(entry.default_window_h[0].to_string());
-        self.window_end.set(entry.default_window_h[1].to_string());
-        self.max_distance.set(entry.max_distance_m.to_string());
-        self.selected_entry.set(entry.id.clone());
+            .map_or(0, |index| (index + 1) % entries.len());
+        self.select_entry(&entries[index]);
+    }
+
+    // ---- STAC / direct Icechunk discovery ----------------------------------------------
+
+    pub fn browse_stac_catalog(&self) {
+        if !self.worker_ready.get_untracked() {
+            self.stac_status.set("Engine worker is not ready.".into());
+            return;
+        }
+        let catalog_url = self.stac_catalog_url.get_untracked().trim().to_owned();
+        if catalog_url.is_empty() {
+            self.stac_status
+                .set("Enter an anonymous https:// STAC catalog URL first.".into());
+            return;
+        }
+        let request_id = self.next_request_id();
+        self.pending
+            .borrow_mut()
+            .insert(request_id, Pending::StacCatalog);
+        self.stac_status
+            .set(format!("Browsing STAC catalog {catalog_url}…"));
+        if let Err(error) = self.engine.send_request(
+            JOB_ID,
+            request_id,
+            "icechunk_catalog_list",
+            json!({ "catalog_url": catalog_url }),
+        ) {
+            self.pending.borrow_mut().remove(&request_id);
+            self.stac_status
+                .set(format!("Could not query STAC catalog: {error}"));
+        }
+    }
+
+    pub fn select_stac_collection(&self, collection_id: String) {
+        if !self.worker_ready.get_untracked() {
+            self.stac_status.set("Engine worker is not ready.".into());
+            return;
+        }
+        let catalog_url = self.stac_catalog_url.get_untracked().trim().to_owned();
+        self.stac_selected_collection.set(collection_id.clone());
+        self.stac_variables.set(Vec::new());
+        let request_id = self.next_request_id();
+        self.pending
+            .borrow_mut()
+            .insert(request_id, Pending::StacVariables(collection_id.clone()));
+        self.stac_status
+            .set(format!("Listing variables for {collection_id}…"));
+        if let Err(error) = self.engine.send_request(
+            JOB_ID,
+            request_id,
+            "icechunk_variables_list",
+            json!({ "catalog_url": catalog_url, "collection_id": collection_id }),
+        ) {
+            self.pending.borrow_mut().remove(&request_id);
+            self.stac_status
+                .set(format!("Could not list STAC variables: {error}"));
+        }
+    }
+
+    fn upsert_custom_entry(&self, entry: CatalogEntry) {
+        self.custom_entries.update(|list| {
+            if let Some(existing) = list.iter_mut().find(|item| item.id == entry.id) {
+                *existing = entry.clone();
+            } else {
+                list.push(entry.clone());
+            }
+        });
+        self.select_entry(&entry);
+        self.check_entry(entry);
+    }
+
+    pub fn use_stac_variable(&self, variable: IcechunkVariableItem) {
+        let collection_id = self.stac_selected_collection.get_untracked();
+        let Some(collection) = self
+            .stac_collections
+            .get_untracked()
+            .into_iter()
+            .find(|item| item.collection_id.as_deref() == Some(collection_id.as_str()))
+        else {
+            self.stac_status
+                .set("Select a STAC collection first.".into());
+            return;
+        };
+        let catalog_url = self.stac_catalog_url.get_untracked();
+        let stat = self.icechunk_statistic.get_untracked();
+        match build_stac_catalog_entry(
+            &catalog_url,
+            &collection,
+            &variable,
+            (!stat.trim().is_empty()).then_some(stat.as_str()),
+        ) {
+            Ok(entry) => {
+                self.stac_status
+                    .set(format!("Selected Icechunk entry `{}`.", entry.id));
+                self.upsert_custom_entry(entry);
+            }
+            Err(error) => self.stac_status.set(error),
+        }
+    }
+
+    pub fn add_direct_icechunk_entry(&self) {
+        let repo_uri = self.direct_repo_uri.get_untracked();
+        let variable = self.direct_variable.get_untracked();
+        let stat = self.direct_statistic.get_untracked();
+        match build_direct_icechunk_entry(
+            &repo_uri,
+            &variable,
+            (!stat.trim().is_empty()).then_some(stat.as_str()),
+        ) {
+            Ok(entry) => {
+                self.stac_status
+                    .set(format!("Added direct Icechunk entry `{}`.", entry.id));
+                self.upsert_custom_entry(entry);
+            }
+            Err(error) => self.stac_status.set(error),
+        }
     }
 
     // ---- station import ----------------------------------------------------------------
@@ -455,7 +709,20 @@ impl SeriesController {
             self.status.set("Select a catalog entry first.".into());
             return;
         };
-        if !self.is_ready(&entry.id) {
+        let is_icechunk = entry.layout.kind == ICECHUNK_LAYOUT_KIND;
+        let run = if is_icechunk {
+            match parse_icechunk_run_selector(&self.icechunk_init_time.get_untracked()) {
+                Ok(run) => run,
+                Err(message) => {
+                    self.status.set(message);
+                    return;
+                }
+            }
+        } else {
+            RunSelector::latest_complete()
+        };
+        let explicit_icechunk = is_icechunk && matches!(run, RunSelector::Explicit { .. });
+        if !explicit_icechunk && !self.is_ready(&entry.id) {
             self.status
                 .set("The selected catalog entry is not ready; refresh readiness.".into());
             return;
@@ -491,7 +758,7 @@ impl SeriesController {
             stations_sha256: snapshot.content_sha256.clone(),
             catalog_entry: entry,
             catalog_version,
-            run: RunSelector::latest_complete(),
+            run,
             window,
             max_distance_m,
             result_id: result_id.clone(),
@@ -783,6 +1050,40 @@ impl SeriesController {
                         }
                     }
                     Pending::SqlSession => {}
+                    Pending::StacCatalog => {
+                        match serde_json::from_value::<IcechunkCatalogListResult>(body.clone()) {
+                            Ok(list) => {
+                                let count = list.entries.len();
+                                let ok_count =
+                                    list.entries.iter().filter(|e| e.status == "ok").count();
+                                self.stac_collections.set(list.entries);
+                                self.stac_status.set(format!(
+                                    "Loaded {count} STAC collection(s) ({ok_count} ready). Select one to list variables."
+                                ));
+                            }
+                            Err(error) => self
+                                .stac_status
+                                .set(format!("Invalid STAC catalog reply: {error}")),
+                        }
+                    }
+                    Pending::StacVariables(collection_id) => {
+                        match serde_json::from_value::<IcechunkVariablesListResult>(body.clone()) {
+                            Ok(list) => {
+                                let count = list
+                                    .variables
+                                    .iter()
+                                    .filter(|v| v.variable.is_some())
+                                    .count();
+                                self.stac_variables.set(list.variables);
+                                self.stac_status.set(format!(
+                                    "{collection_id}: {count} variable(s) found. Click Use to activate."
+                                ));
+                            }
+                            Err(error) => self
+                                .stac_status
+                                .set(format!("Invalid STAC variable reply: {error}")),
+                        }
+                    }
                     Pending::Series { result_id, key } => {
                         self.active_series.set(None);
                         self.accept_series(body, generation, result_id, key);
@@ -818,6 +1119,15 @@ impl SeriesController {
                         self.status
                             .set(format!("SQL session setup failed: {message}"));
                     }
+                    Pending::StacCatalog => {
+                        self.stac_status
+                            .set(format!("STAC catalog query failed: {message} ({detail})"));
+                    }
+                    Pending::StacVariables(collection_id) => {
+                        self.stac_status.set(format!(
+                            "STAC variables for {collection_id} failed: {message} ({detail})"
+                        ));
+                    }
                     Pending::Series { .. } => {
                         self.active_series.set(None);
                         if self.result.get_untracked().is_some()
@@ -837,7 +1147,13 @@ impl SeriesController {
         }
     }
 
-    fn accept_series(&self, body: &Value, generation: u64, result_id: String, key: String) {
+    fn accept_series(
+        &self,
+        body: &Value,
+        generation: u64,
+        result_id: String,
+        key: SeriesInputKey,
+    ) {
         let parsed: SeriesResultBody = match serde_json::from_value(body.clone()) {
             Ok(parsed) => parsed,
             Err(error) => {
@@ -1089,51 +1405,47 @@ fn import_section(controller: &SeriesController) -> impl IntoElement {
 }
 
 fn catalog_section(controller: &SeriesController) -> impl IntoElement {
-    let catalog = controller.catalog;
     let selected = controller.selected_entry;
     let readiness = controller.readiness;
+    let init_time = controller.icechunk_init_time;
+    let snapshot_id = controller.icechunk_snapshot_id;
+    let statistic = controller.icechunk_statistic;
+    let summary_ctl = controller.clone();
     let summary = computed(move || {
-        let Some(catalog) = catalog.get() else {
-            return "Catalog unavailable.".to_owned();
-        };
-        let Some(entry) = catalog.entry_by_id(&selected.get()) else {
+        let Some(entry) = summary_ctl.selected_catalog_entry_tracked() else {
             return "No catalog entry selected.".to_owned();
         };
-        let state = match readiness.get().get(&entry.id) {
-            None => "Checking readiness…".to_owned(),
-            Some(Readiness::Ready { run }) => format!(
-                "Ready · latest complete run {} ({} cycle, {} h horizon)",
-                run.reference_time_utc, run.cycle, run.horizon_h
-            ),
-            Some(Readiness::NotReady { reason, detail }) => {
-                format!("Not ready: {reason:?} — {detail}")
-            }
-        };
-        let cycles = entry
-            .cycles
-            .iter()
-            .map(|(cycle, horizon)| format!("{cycle}Z→{horizon} h"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        format!(
-            "{} {} · {} ({})\nTime steps: hourly to 90 h, 3-hourly to 144 h, 6-hourly after\nHorizons: {}\n{}\n{}",
-            entry.product.provider,
-            entry.product.model,
-            entry.variable.label,
-            entry.variable.unit,
-            cycles,
-            state,
-            entry.attribution.join("\n"),
+        let ready_map = readiness.get();
+        format_catalog_summary(
+            &entry,
+            ready_map.get(&entry.id),
+            &init_time.get(),
+            &snapshot_id.get(),
+            &statistic.get(),
         )
+    });
+    let is_icechunk_ctl = controller.clone();
+    let is_icechunk = computed(move || {
+        is_icechunk_ctl
+            .selected_catalog_entry_tracked()
+            .is_some_and(|entry| entry.layout.kind == ICECHUNK_LAYOUT_KIND)
+    });
+    let has_stats_ctl = controller.clone();
+    let has_statistics = computed(move || {
+        has_stats_ctl
+            .selected_catalog_entry_tracked()
+            .and_then(|entry| entry.icechunk_layout)
+            .is_some_and(|ice| ice.statistic.is_some() || !ice.available_statistics.is_empty())
     });
     let cycle = controller.clone();
     let refresh = controller.clone();
+    let cycle_stat = controller.clone();
     view()
         .app_class("flex-col gap-2 rounded-lg border border-[#dedacf] p-3 dark:border-[#343b36]")
         .child(text("CATALOG").app_class(LABEL))
         .child(
             view()
-                .app_class("flex-row gap-2")
+                .app_class("flex-row flex-wrap gap-2")
                 .child(
                     button()
                         .app_class(BTN)
@@ -1145,9 +1457,200 @@ fn catalog_section(controller: &SeriesController) -> impl IntoElement {
                         .app_class(BTN)
                         .on_press(move || refresh.check_all())
                         .child(text("Refresh readiness")),
+                )
+                .child(when(
+                    move || has_statistics.get(),
+                    move || {
+                        let cycle_stat = cycle_stat.clone();
+                        button()
+                            .app_class(BTN)
+                            .on_press(move || cycle_stat.cycle_statistic())
+                            .child(text(move || {
+                                let stat = statistic.get();
+                                if stat.is_empty() {
+                                    "Statistic: mean".to_owned()
+                                } else {
+                                    format!("Statistic: {stat}")
+                                }
+                            }))
+                    },
+                )),
+        )
+        .child(when(
+            move || is_icechunk.get(),
+            move || {
+                view()
+                    .app_class("flex-row flex-wrap items-center gap-2")
+                    .child(text("Init UTC").app_class("text-xs"))
+                    .child(
+                        input()
+                            .value(move || init_time.get())
+                            .placeholder("latest or YYYY-MM-DDTHH:00:00Z")
+                            .on_change(move |value: &str| init_time.set(value.to_owned()))
+                            .app_class("h-8 w-52 rounded-md border border-[#d6d1c5] bg-white px-2 text-xs dark:border-[#404740] dark:bg-[#202722]"),
+                    )
+                    .child(text("Snapshot").app_class("text-xs"))
+                    .child(
+                        input()
+                            .value(move || snapshot_id.get())
+                            .placeholder("latest HEAD")
+                            .on_change(move |value: &str| snapshot_id.set(value.to_owned()))
+                            .app_class("h-8 w-44 rounded-md border border-[#d6d1c5] bg-white px-2 text-xs dark:border-[#404740] dark:bg-[#202722]"),
+                    )
+            },
+        ))
+        .child(text(move || summary.get()).app_class("whitespace-pre-wrap text-xs leading-5"))
+}
+
+fn icechunk_discovery_section(controller: &SeriesController) -> impl IntoElement {
+    let stac_url = controller.stac_catalog_url;
+    let stac_collections = controller.stac_collections;
+    let stac_selected = controller.stac_selected_collection;
+    let stac_variables = controller.stac_variables;
+    let stac_status = controller.stac_status;
+    let direct_repo = controller.direct_repo_uri;
+    let direct_var = controller.direct_variable;
+    let direct_stat = controller.direct_statistic;
+    let browse = controller.clone();
+    let add_direct = controller.clone();
+    let pick_col_ctl = controller.clone();
+    let pick_var_ctl = controller.clone();
+
+    let listed_collections = computed(move || {
+        stac_collections
+            .get()
+            .into_iter()
+            .enumerate()
+            .filter_map(|(idx, item)| {
+                let id = item.collection_id.clone()?;
+                let label = format!(
+                    "{id} · {} · {}",
+                    item.grid_hint.as_deref().unwrap_or("grid?"),
+                    item.status
+                );
+                Some((idx, id, label, item.status == "ok"))
+            })
+            .collect::<Vec<_>>()
+    });
+    let listed_variables = computed(move || {
+        stac_variables
+            .get()
+            .into_iter()
+            .enumerate()
+            .filter_map(|(idx, item)| {
+                let name = item.variable.clone()?;
+                let dims = item.dimensions.join(",");
+                let units = item.units.as_deref().unwrap_or("-");
+                let label = format!("{name} ({units}) [{dims}]");
+                Some((idx, name, label, item))
+            })
+            .collect::<Vec<_>>()
+    });
+
+    view()
+        .app_class("flex-col gap-2 rounded-lg border border-[#dedacf] p-3 dark:border-[#343b36]")
+        .child(text("ICECHUNK / STAC DISCOVERY").app_class(LABEL))
+        .child(
+            view()
+                .app_class("flex-row gap-2")
+                .child(
+                    input()
+                        .value(move || stac_url.get())
+                        .placeholder("https://stac.dynamical.org/catalog.json")
+                        .on_change(move |value: &str| stac_url.set(value.to_owned()))
+                        .app_class("h-8 min-w-0 flex-1 rounded-md border border-[#d6d1c5] bg-white px-2 text-xs dark:border-[#404740] dark:bg-[#202722]"),
+                )
+                .child(
+                    button()
+                        .app_class(BTN)
+                        .on_press(move || browse.browse_stac_catalog())
+                        .child(text("Browse STAC")),
                 ),
         )
-        .child(text(move || summary.get()).app_class("whitespace-pre-wrap text-xs leading-5"))
+        .child(text(move || stac_status.get()).app_class(HINT))
+        .child(when(
+            move || !listed_collections.get().is_empty(),
+            move || {
+                let pick_col_ctl = pick_col_ctl.clone();
+                scroll().app_class("max-h-[140px]").child(
+                    view().app_class("flex-col gap-1").child(each(
+                        move || listed_collections.get(),
+                        |(idx, id, _, _)| format!("{idx}:{id}"),
+                        move |item, _| {
+                            let ctl = pick_col_ctl.clone();
+                            button()
+                                .app_class(BTN)
+                                .on_press(move || {
+                                    let (_, id, _, _) = item.get_untracked();
+                                    ctl.select_stac_collection(id);
+                                })
+                                .child(text(move || {
+                                    let (_, id, label, _) = item.get();
+                                    if stac_selected.get() == id {
+                                        format!("▶ {label}")
+                                    } else {
+                                        label
+                                    }
+                                }))
+                        },
+                    )),
+                )
+            },
+        ))
+        .child(when(
+            move || !listed_variables.get().is_empty(),
+            move || {
+                let pick_var_ctl = pick_var_ctl.clone();
+                scroll().app_class("max-h-[140px]").child(
+                    view().app_class("flex-col gap-1").child(each(
+                        move || listed_variables.get(),
+                        |(idx, name, _, _)| format!("{idx}:{name}"),
+                        move |item, _| {
+                            let ctl = pick_var_ctl.clone();
+                            button()
+                                .app_class(BTN)
+                                .on_press(move || {
+                                    let (_, _, _, var) = item.get_untracked();
+                                    ctl.use_stac_variable(var);
+                                })
+                                .child(text(move || format!("Use {}", item.get().2)))
+                        },
+                    )),
+                )
+            },
+        ))
+        .child(text("Direct Icechunk repository URI").app_class("text-xs font-semibold"))
+        .child(
+            view()
+                .app_class("flex-row flex-wrap gap-2")
+                .child(
+                    input()
+                        .value(move || direct_repo.get())
+                        .placeholder("https://.../repo.icechunk")
+                        .on_change(move |value: &str| direct_repo.set(value.to_owned()))
+                        .app_class("h-8 min-w-[200px] flex-1 rounded-md border border-[#d6d1c5] bg-white px-2 text-xs dark:border-[#404740] dark:bg-[#202722]"),
+                )
+                .child(
+                    input()
+                        .value(move || direct_var.get())
+                        .placeholder("variable (e.g. temperature_2m)")
+                        .on_change(move |value: &str| direct_var.set(value.to_owned()))
+                        .app_class("h-8 w-44 rounded-md border border-[#d6d1c5] bg-white px-2 text-xs dark:border-[#404740] dark:bg-[#202722]"),
+                )
+                .child(
+                    input()
+                        .value(move || direct_stat.get())
+                        .placeholder("5D stat (optional)")
+                        .on_change(move |value: &str| direct_stat.set(value.to_owned()))
+                        .app_class("h-8 w-32 rounded-md border border-[#d6d1c5] bg-white px-2 text-xs dark:border-[#404740] dark:bg-[#202722]"),
+                )
+                .child(
+                    button()
+                        .app_class(BTN)
+                        .on_press(move || add_direct.add_direct_icechunk_entry())
+                        .child(text("Add Icechunk")),
+                ),
+        )
 }
 
 fn run_section(controller: &SeriesController, apply_sql: Rc<dyn Fn(String)>) -> impl IntoElement {
@@ -1361,6 +1864,7 @@ pub(crate) fn panel(
         )
         .child(import_section(&controller))
         .child(catalog_section(&controller))
+        .child(icechunk_discovery_section(&controller))
         .child(run_section(&controller, apply_sql))
         .child(super::stations_view::panel(&controller))
         .child(super::window_control::panel(&controller));

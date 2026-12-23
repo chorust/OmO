@@ -257,32 +257,33 @@ pub fn band_sql(
     valid_time_utc: &str,
     task: &BandTask,
 ) -> String {
-    let source = match layout {
-        SourceLayout::DataSpatial => format!(
-            "read_om({}, domain := {}, variable := {})",
-            quote(object_https),
-            quote(domain),
-            quote(variable)
+    // `variable :=` names the value column after the variable; `data_run` uses `value`.
+    let (source, time_filter, value_column) = match layout {
+        SourceLayout::DataSpatial => (
+            format!(
+                "read_om({}, domain := {}, variable := {})",
+                quote(object_https),
+                quote(domain),
+                quote(variable)
+            ),
+            String::new(),
+            format!("\"{}\"", variable.replace('"', "\"\"")),
         ),
-        SourceLayout::DataRun => {
+        SourceLayout::DataRun => (
             format!(
                 "read_om({}, domain := {})",
                 quote(object_https),
                 quote(domain)
-            )
-        }
-    };
-    let time_filter = match layout {
-        SourceLayout::DataSpatial => String::new(),
-        SourceLayout::DataRun => format!(
-            "valid_time = {}::TIMESTAMP AND ",
-            quote(&valid_time_utc.trim_end_matches('Z').replace('T', " "))
+            ),
+            format!(
+                "valid_time = {}::TIMESTAMP AND ",
+                quote(&valid_time_utc.trim_end_matches('Z').replace('T', " "))
+            ),
+            "value".to_owned(),
         ),
-    };
-    // `variable :=` names the value column after the variable; `data_run` uses `value`.
-    let value_column = match layout {
-        SourceLayout::DataSpatial => format!("\"{}\"", variable.replace('"', "\"\"")),
-        SourceLayout::DataRun => "value".to_owned(),
+        SourceLayout::Icechunk => {
+            unreachable!("band_sql is only used for Open-Meteo data_spatial/data_run layouts")
+        }
     };
     format!(
         "SELECT lat::FLOAT, lon::FLOAT, {value_column}::FLOAT FROM {source} \
@@ -567,6 +568,11 @@ fn probe_regular_grid_spec(
             }
         }),
         SourceLayout::DataRun => query_with(false),
+        SourceLayout::Icechunk => {
+            return Err(FetchError::InvalidInput(
+                "om_grid_info is only used for Open-Meteo layouts".into(),
+            ));
+        }
     };
     let (grid_type, def_json) = res.map_err(|error| {
         let msg = error.to_string();

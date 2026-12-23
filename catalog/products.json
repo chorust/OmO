@@ -1,6 +1,6 @@
 {
   "schema": "omo-catalog/1",
-  "version": "2026-12-06.1",
+  "version": "2026-12-23.1",
   "entries": [
     {
       "id": "ecmwf_ifs.temperature_2m",
@@ -841,6 +841,227 @@
         "Weather data by Open-Meteo.com (CC BY 4.0, https://open-meteo.com/en/licence)",
         "Generated using Copernicus Climate Change Service information. Neither the European Commission nor ECMWF is responsible for any use that may be made of the Copernicus information or data it contains.",
         "Modified: historical archive extraction, temporal aggregation, and spatial analysis by omobench"
+      ]
+    },
+    {
+      "id": "dynamical_noaa_gfs.temperature_2m",
+      "is_default": false,
+      "product": {
+        "provider": "NOAA NWS NCEP / dynamical.org",
+        "model": "GFS Forecast (Icechunk)"
+      },
+      "variable": {
+        "name": "temperature_2m",
+        "unit": "°C",
+        "label": "2 m air temperature (NOAA GFS Icechunk)"
+      },
+      "layout": {
+        "kind": "icechunk_forecast",
+        "base": "https://dynamical-noaa-gfs.s3.us-west-2.amazonaws.com/noaa-gfs-forecast/v0.2.7.icechunk"
+      },
+      "icechunk_layout": {
+        "repo_uri": "https://dynamical-noaa-gfs.s3.us-west-2.amazonaws.com/noaa-gfs-forecast/v0.2.7.icechunk",
+        "first_lead_h": 0,
+        "lead_steps": [
+          {
+            "until_h": 120,
+            "step_h": 1
+          },
+          {
+            "until_h": 384,
+            "step_h": 3
+          }
+        ]
+      },
+      "grid": {
+        "kind": "regular_latlon",
+        "points": 1038240,
+        "nx": 1440,
+        "ny": 721,
+        "lat0": -90.0,
+        "lon0": -180.0,
+        "dlat": 0.25,
+        "dlon": 0.25
+      },
+      "cycles": {
+        "00": 384,
+        "06": 384,
+        "12": 384,
+        "18": 384
+      },
+      "default_window_h": [
+        0,
+        168
+      ],
+      "max_distance_m": 20000,
+      "attribution": [
+        "NOAA NWS NCEP GFS data processed by dynamical.org from NOAA Open Data Dissemination archives (CC BY 4.0, https://dynamical.org/catalog/noaa-gfs-forecast/).",
+        "Modified: nearest-point station sampling via DuckIce by omobench"
+      ]
+    },
+    {
+      "id": "weathernext3_15d_010.wind_speed_100m",
+      "is_default": false,
+      "product": {
+        "provider": "Google DeepMind / dynamical.org",
+        "model": "WeatherNext 3 15-day 0.1° (Icechunk)"
+      },
+      "variable": {
+        "name": "wind_speed_100m",
+        "unit": "m/s",
+        "label": "100 m wind speed mean (WeatherNext 3 0.1°)"
+      },
+      "layout": {
+        "kind": "icechunk_forecast",
+        "base": "https://google-weathernext3.r2.dynamical.org/google-weathernext3-forecast-15-day-0-1-degree-virtual/v0.2.0.icechunk"
+      },
+      "icechunk_layout": {
+        "repo_uri": "https://google-weathernext3.r2.dynamical.org/google-weathernext3-forecast-15-day-0-1-degree-virtual/v0.2.0.icechunk",
+        "statistic": "mean",
+        "available_statistics": [
+          "mean",
+          "p10",
+          "p25",
+          "p50",
+          "p75",
+          "p90"
+        ],
+        "first_lead_h": 1
+      },
+      "grid": {
+        "kind": "regular_latlon",
+        "points": 6483600,
+        "nx": 3600,
+        "ny": 1801,
+        "lat0": -90.0,
+        "lon0": -180.0,
+        "dlat": 0.1,
+        "dlon": 0.1
+      },
+      "cycles": {
+        "00": 360,
+        "06": 360,
+        "12": 360,
+        "18": 360
+      },
+      "default_window_h": [
+        1,
+        72
+      ],
+      "max_distance_m": 10000,
+      "attribution": [
+        "Google DeepMind WeatherNext 3 forecast data processed by dynamical.org (https://dynamical.org/catalog/google-weathernext3-forecast-15-day-0-1-degree-virtual/).",
+        "Modified: nearest-point station sampling via DuckIce by omobench"
+      ]
+    },
+    {
+      "id": "weathernext3_15d_010.wind_speed_10m",
+      "is_default": false,
+      "product": {
+        "provider": "Google DeepMind / dynamical.org",
+        "model": "WeatherNext 3 15-day 0.1° (Icechunk)"
+      },
+      "variable": {
+        "name": "wind_speed_10m",
+        "unit": "m/s",
+        "label": "10 m wind speed mean (WeatherNext 3 0.1°)"
+      },
+      "layout": {
+        "kind": "icechunk_forecast",
+        "base": "https://google-weathernext3.r2.dynamical.org/google-weathernext3-forecast-15-day-0-1-degree-virtual/v0.2.0.icechunk"
+      },
+      "icechunk_layout": {
+        "repo_uri": "https://google-weathernext3.r2.dynamical.org/google-weathernext3-forecast-15-day-0-1-degree-virtual/v0.2.0.icechunk",
+        "statistic": "mean",
+        "available_statistics": [
+          "mean",
+          "p10",
+          "p25",
+          "p50",
+          "p75",
+          "p90"
+        ],
+        "first_lead_h": 1
+      },
+      "grid": {
+        "kind": "regular_latlon",
+        "points": 6483600,
+        "nx": 3600,
+        "ny": 1801,
+        "lat0": -90.0,
+        "lon0": -180.0,
+        "dlat": 0.1,
+        "dlon": 0.1
+      },
+      "cycles": {
+        "00": 360,
+        "06": 360,
+        "12": 360,
+        "18": 360
+      },
+      "default_window_h": [
+        1,
+        72
+      ],
+      "max_distance_m": 10000,
+      "attribution": [
+        "Google DeepMind WeatherNext 3 forecast data processed by dynamical.org (https://dynamical.org/catalog/google-weathernext3-forecast-15-day-0-1-degree-virtual/).",
+        "Modified: nearest-point station sampling via DuckIce by omobench"
+      ]
+    },
+    {
+      "id": "weathernext3_15d_005.temperature_2m",
+      "is_default": false,
+      "product": {
+        "provider": "Google DeepMind / dynamical.org",
+        "model": "WeatherNext 3 15-day 0.05° (Icechunk)"
+      },
+      "variable": {
+        "name": "temperature_2m",
+        "unit": "°C",
+        "label": "2 m air temperature mean (WeatherNext 3 0.05°)"
+      },
+      "layout": {
+        "kind": "icechunk_forecast",
+        "base": "https://google-weathernext3.r2.dynamical.org/google-weathernext3-forecast-15-day-0-05-degree-virtual/v0.2.0.icechunk"
+      },
+      "icechunk_layout": {
+        "repo_uri": "https://google-weathernext3.r2.dynamical.org/google-weathernext3-forecast-15-day-0-05-degree-virtual/v0.2.0.icechunk",
+        "statistic": "mean",
+        "available_statistics": [
+          "mean",
+          "p10",
+          "p25",
+          "p50",
+          "p75",
+          "p90"
+        ],
+        "first_lead_h": 1
+      },
+      "grid": {
+        "kind": "regular_latlon",
+        "points": 25927200,
+        "nx": 7200,
+        "ny": 3601,
+        "lat0": -90.0,
+        "lon0": -180.0,
+        "dlat": 0.05,
+        "dlon": 0.05
+      },
+      "cycles": {
+        "00": 360,
+        "06": 360,
+        "12": 360,
+        "18": 360
+      },
+      "default_window_h": [
+        1,
+        72
+      ],
+      "max_distance_m": 6000,
+      "attribution": [
+        "Google DeepMind WeatherNext 3 forecast data processed by dynamical.org (https://dynamical.org/catalog/google-weathernext3-forecast-15-day-0-05-degree-virtual/).",
+        "Modified: nearest-point station sampling via DuckIce by omobench"
       ]
     }
   ]

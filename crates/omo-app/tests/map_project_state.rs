@@ -151,6 +151,8 @@ fn map_export_key_changes_on_viewport_selection_or_preview_edits() {
         catalog_entry_id: "ecmwf_ifs.temperature_2m".into(),
         catalog_version: "1".into(),
         run_ref: "2026-11-25T00:00:00Z".into(),
+        icechunk_snapshot_id: None,
+        icechunk_statistic: None,
         valid_time_utc: "2026-11-25T06:00:00Z".into(),
         color_palette: "turbo".into(),
         color_locked_range: None,

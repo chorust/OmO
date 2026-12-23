@@ -200,6 +200,8 @@ fn inference_tensor_streams_ten_frames_without_rgba_and_serves_latest_over_local
             },
             transport,
             content_sha256: content_sha256.clone(),
+            source_object: None,
+            snapshot_id: None,
         };
         handle.register_block(block.clone()).unwrap();
         registry.replace_frame("ai_model", block).unwrap();

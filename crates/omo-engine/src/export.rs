@@ -1,5 +1,8 @@
 //! Atomic publication of already staged export data and its sidecar.
-use crate::{conn::BootstrappedConn, query::sql_requires_remote};
+use crate::{
+    conn::BootstrappedConn,
+    query::{sql_requires_icechunk, sql_requires_remote},
+};
 pub use omo_protocol::export::{SIDECAR_SCHEMA, STAGING_OWNER_MARKER, sidecar_path};
 use sha2::{Digest, Sha256};
 use std::{fs, io, io::Read, path::Path};
@@ -189,6 +192,10 @@ pub fn export_sql_with_progress(
     fs::write(staging.path().join(".omo-owner"), STAGING_OWNER_MARKER)?;
     let data = staging.path().join("data");
     let escaped = data.to_string_lossy().replace('\'', "''");
+    if sql_requires_icechunk(sql) {
+        conn.require_icechunk()
+            .map_err(|e| ExportError::Query(e.to_string()))?;
+    }
     if sql_requires_remote(sql) {
         conn.require_remote()
             .map_err(|e| ExportError::Query(e.to_string()))?;
@@ -215,7 +222,53 @@ pub fn export_sql_with_progress(
         .and_then(|name| name.to_str())
         .ok_or(ExportError::InvalidPath)?;
     let created_at = now_utc_rfc3339();
-    let sidecar = if let Some(m1) = job_snapshot.get("m1_sidecar") {
+    let icechunk_sql = sql_requires_icechunk(sql);
+    let mut snapshot_ids = Vec::new();
+    for candidate in [
+        job_snapshot
+            .pointer("/m1_sidecar/run/snapshot_id")
+            .and_then(serde_json::Value::as_str),
+        job_snapshot
+            .get("snapshot_id")
+            .and_then(serde_json::Value::as_str),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let trimmed = candidate.trim();
+        if !trimmed.is_empty() && !snapshot_ids.iter().any(|item| item == trimmed) {
+            snapshot_ids.push(trimmed.to_owned());
+        }
+    }
+    if snapshot_ids.is_empty()
+        && let Ok(db) = conn.connection()
+    {
+        snapshot_ids = extract_staged_snapshot_ids(db, &escaped, format, icechunk_sql);
+    }
+    let duckice_meta = if report.duckice_version.is_some() || !snapshot_ids.is_empty() {
+        let mut obj = serde_json::Map::new();
+        if let Some(version) = &report.duckice_version {
+            obj.insert("version".to_owned(), serde_json::json!(version));
+            obj.insert(
+                "channel".to_owned(),
+                serde_json::json!(report.duckice_channel.map(crate::config::Channel::as_str)),
+            );
+            obj.insert(
+                "sha256".to_owned(),
+                serde_json::json!(report.duckice_artifact_sha256),
+            );
+        }
+        if !snapshot_ids.is_empty() {
+            if snapshot_ids.len() == 1 {
+                obj.insert("snapshot_id".to_owned(), serde_json::json!(snapshot_ids[0]));
+            }
+            obj.insert("snapshot_ids".to_owned(), serde_json::json!(snapshot_ids));
+        }
+        Some(serde_json::Value::Object(obj))
+    } else {
+        None
+    };
+    let mut sidecar = if let Some(m1) = job_snapshot.get("m1_sidecar") {
         serde_json::json!({
             "schema": omo_protocol::export::SIDECAR_SCHEMA_V2,
             "job": job_snapshot,
@@ -244,6 +297,9 @@ pub fn export_sql_with_progress(
             "created_at": created_at
         })
     };
+    if let (Some(duckice), Some(map)) = (duckice_meta, sidecar.as_object_mut()) {
+        map.insert("duckice".to_owned(), duckice);
+    }
     fs::write(
         staging.path().join("sidecar"),
         serde_json::to_vec_pretty(&sidecar).map_err(|e| ExportError::Query(e.to_string()))?,
@@ -297,6 +353,49 @@ pub fn export_map_png(
 
 fn now_utc_rfc3339() -> String {
     omo_protocol::utc::now_utc_rfc3339()
+}
+
+fn extract_staged_snapshot_ids(
+    db: &duckdb::Connection,
+    escaped_path: &str,
+    format: &str,
+    allow_object_version: bool,
+) -> Vec<String> {
+    let reader = match format {
+        "PARQUET" => format!("read_parquet('{escaped_path}')"),
+        "CSV" => format!("read_csv('{escaped_path}', header=true, auto_detect=true)"),
+        _ => return Vec::new(),
+    };
+    let describe_sql = format!("DESCRIBE SELECT * FROM {reader}");
+    let Ok(mut stmt) = db.prepare(&describe_sql) else {
+        return Vec::new();
+    };
+    let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0)) else {
+        return Vec::new();
+    };
+    let columns: Vec<String> = rows.filter_map(Result::ok).collect();
+    let target_col = if columns.iter().any(|col| col == "snapshot_id") {
+        Some("snapshot_id")
+    } else if allow_object_version && columns.iter().any(|col| col == "object_version") {
+        Some("object_version")
+    } else {
+        None
+    };
+    let Some(col) = target_col else {
+        return Vec::new();
+    };
+    let query = format!(
+        "SELECT DISTINCT CAST(\"{col}\" AS VARCHAR) FROM {reader} \
+         WHERE \"{col}\" IS NOT NULL AND trim(CAST(\"{col}\" AS VARCHAR)) <> '' \
+         ORDER BY 1 LIMIT 64"
+    );
+    let Ok(mut stmt) = db.prepare(&query) else {
+        return Vec::new();
+    };
+    let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0)) else {
+        return Vec::new();
+    };
+    rows.filter_map(Result::ok).collect()
 }
 
 #[cfg(test)]

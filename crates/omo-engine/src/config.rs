@@ -78,12 +78,27 @@ impl TryFrom<&str> for Platform {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+pub struct DuckiceBootstrapConfig {
+    pub artifact_path: PathBuf,
+    pub artifact: ArtifactLockEntry,
+}
+
+impl DuckiceBootstrapConfig {
+    pub fn channel(&self) -> Result<Channel, String> {
+        Channel::try_from(self.artifact.channel.as_str())
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct BootstrapConfig {
     pub data_dir: PathBuf,
     pub ext_cache_dir: PathBuf,
     pub artifact_path: PathBuf,
     pub fixture_path: PathBuf,
     pub artifact: ArtifactLockEntry,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duckice: Option<DuckiceBootstrapConfig>,
     pub platform: Platform,
     #[serde(default)]
     pub threads: Option<usize>,
@@ -156,5 +171,9 @@ impl BootstrapConfig {
         ]
         .iter()
         .all(|path: &&Path| path.is_absolute())
+            && self
+                .duckice
+                .as_ref()
+                .is_none_or(|duckice| duckice.artifact_path.is_absolute())
     }
 }

@@ -42,6 +42,11 @@ pub enum BootstrapError {
         channel: &'static str,
         reason: String,
     },
+    #[error("duckice failed to load through {channel}: {reason}")]
+    Duckice {
+        channel: &'static str,
+        reason: String,
+    },
     #[error("probe `{probe}` failed: expected {expected}, got {actual}")]
     ProbeFailed {
         probe: &'static str,
@@ -87,11 +92,22 @@ pub struct GoldenResult {
     pub ok: bool,
 }
 
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "status", content = "reason", rename_all = "snake_case")]
+pub enum DuckiceState {
+    #[default]
+    NotConfigured,
+    SkippedOffline(String),
+    Loaded,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct BootstrapTimings {
     pub open: u64,
     pub httpfs: u64,
     pub duckomo: u64,
+    #[serde(default)]
+    pub duckice: u64,
     pub lock: u64,
     pub probes: u64,
     pub golden: u64,
@@ -113,6 +129,16 @@ pub struct BootstrapReport {
     pub duckomo_version: String,
     pub channel: Channel,
     pub artifact_sha256: String,
+    #[serde(default)]
+    pub duckice: DuckiceState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duckice_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duckice_channel: Option<Channel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duckice_artifact_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duckice_golden: Option<GoldenResult>,
     pub httpfs: HttpfsState,
     pub spatial: SpatialState,
     pub probe: ProbeReport,
@@ -135,6 +161,8 @@ pub struct RemoteTuning {
 pub struct Capabilities {
     pub remote: bool,
     pub spatial: bool,
+    #[serde(default)]
+    pub icechunk: bool,
 }
 
 pub(crate) fn open_and_bootstrap(
@@ -158,6 +186,20 @@ pub(crate) fn open_and_bootstrap(
 
     let verified_artifact =
         verified_artifact_path(&config.artifact, &config.artifact_path, &ext_dir)?;
+    // DuckIce uses its own HTTPS client governed by DuckDB's `enable_external_access`, not
+    // `allowed_directories`. In `no_network` mode we intentionally skip loading DuckIce so
+    // local file reads remain functional while outbound Icechunk HTTPS access is impossible.
+    let duckice_load_cfg = config.duckice.as_ref().filter(|_| !config.no_network);
+    let duckice_channel = duckice_load_cfg
+        .map(|cfg| {
+            cfg.channel()
+                .map_err(|reason| BootstrapError::Configuration { reason })
+        })
+        .transpose()?;
+    let verified_duckice = duckice_load_cfg
+        .map(|cfg| verified_artifact_path(&cfg.artifact, &cfg.artifact_path, &ext_dir))
+        .transpose()?;
+
     let repository_metadata_dir = ext_dir.join("omo-extension-repositories");
     fs::create_dir_all(&repository_metadata_dir).map_err(|error| {
         BootstrapError::Configuration {
@@ -183,6 +225,14 @@ pub(crate) fn open_and_bootstrap(
     })?;
     let community_repository =
         (channel == Channel::CommunitySigned).then(|| community_repository_name(&config.artifact));
+    let duckice_community_repository = duckice_load_cfg
+        .zip(duckice_channel)
+        .filter(|(_, ch)| *ch == Channel::CommunitySigned)
+        .map(|(cfg, _)| community_repository_name(&cfg.artifact));
+    let any_unsigned_channel = channel.allows_unsigned_extensions()
+        || duckice_channel.is_some_and(Channel::allows_unsigned_extensions);
+    let any_community_repository =
+        community_repository.is_some() || duckice_community_repository.is_some();
 
     let open_started = Instant::now();
     let mut duckdb_config = Config::default();
@@ -197,12 +247,12 @@ pub(crate) fn open_and_bootstrap(
         ),
         (
             "allow_unsigned_extensions",
-            channel.allows_unsigned_extensions().to_string(),
+            any_unsigned_channel.to_string(),
         ),
         ("allow_community_extensions", "false".to_owned()),
         (
             "allow_extension_repositories",
-            if community_repository.is_some() {
+            if any_community_repository {
                 "allowed".to_owned()
             } else {
                 "undecided".to_owned()
@@ -249,7 +299,7 @@ pub(crate) fn open_and_bootstrap(
     let (httpfs, remote) =
         provision_httpfs(&conn, &ext_dir, config.no_network, config.httpfs_timeout());
     let httpfs_ms = millis(httpfs_started);
-    if channel == Channel::GithubReleaseUnsigned {
+    if !any_community_repository {
         conn.execute_batch("SET allow_extension_repositories = 'forbidden';")
             .map_err(|error| BootstrapError::ConfigLock {
                 reason: format!(
@@ -306,6 +356,74 @@ pub(crate) fn open_and_bootstrap(
         });
     }
     let duckomo_ms = millis(duckomo_started);
+    drop(cache_lock);
+
+    let duckice_started = Instant::now();
+    let duckice_active_cfg = duckice_load_cfg.filter(|_| remote);
+    let duckice_active_channel = duckice_active_cfg.and(duckice_channel);
+    let duckice_state = if let (Some(duckice_cfg), Some(ch), Some(verified)) = (
+        duckice_active_cfg,
+        duckice_active_channel,
+        verified_duckice.as_ref(),
+    ) {
+        let duckice_cache_lock = duckice_community_repository
+            .as_deref()
+            .map(|name| lock_extension_cache(&ext_dir, name))
+            .transpose()?;
+        let load_duckice_result = load_duckice_channel(ch, || {
+            let artifact = sql_literal(&verified.decompressed_path.to_string_lossy());
+            match ch {
+                Channel::CommunitySigned => {
+                    let repository = duckice_community_repository.as_deref().ok_or_else(|| {
+                        "community-signed duckice channel has no local repository".to_owned()
+                    })?;
+                    ensure_community_artifact(
+                        &conn,
+                        &duckice_cfg.artifact,
+                        &verified.compressed,
+                        config.platform,
+                        &ext_dir,
+                        repository,
+                    )?;
+                    conn.execute_batch(&format!(
+                        "LOAD {} FROM {repository};",
+                        duckice_cfg.artifact.extension
+                    ))
+                    .map_err(|error| {
+                        format!(
+                            "LOAD duckice from the verified local community repository failed: {error}"
+                        )
+                    })
+                }
+                Channel::GithubReleaseUnsigned => conn
+                    .execute_batch(&format!("LOAD {artifact};"))
+                    .map_err(|error| format!("LOAD verified duckice artifact failed: {error}")),
+            }
+        });
+        drop(duckice_cache_lock);
+        if let Err(error) = load_duckice_result {
+            return Err(match error {
+                BootstrapError::Duckice { channel, reason } => BootstrapError::Duckice {
+                    channel,
+                    reason: format!(
+                        "{reason}; extension settings before load: {extension_settings_before_load:?}"
+                    ),
+                },
+                other => other,
+            });
+        }
+        DuckiceState::Loaded
+    } else if config.duckice.is_some() && config.no_network {
+        DuckiceState::SkippedOffline("network access disabled by no_network mode".to_owned())
+    } else if config.duckice.is_some() && !remote {
+        DuckiceState::SkippedOffline(
+            "httpfs is unavailable; remote icechunk degraded to local SQL".to_owned(),
+        )
+    } else {
+        DuckiceState::NotConfigured
+    };
+    let duckice_ms = millis(duckice_started);
+
     let community_close = "disabled_at_open".to_owned();
     let community_extensions = setting(&conn, "allow_community_extensions", "configuration_lock")?;
     if community_extensions != "false" {
@@ -313,7 +431,7 @@ pub(crate) fn open_and_bootstrap(
             reason: format!("allow_community_extensions remained {community_extensions}"),
         });
     }
-    let repository_close = if channel == Channel::CommunitySigned {
+    let repository_close = if any_community_repository {
         conn.execute_batch("SET allow_extension_repositories = 'forbidden';")
             .map_err(|error| BootstrapError::ConfigLock {
                 reason: format!("could not close local extension repository access: {error}"),
@@ -328,7 +446,6 @@ pub(crate) fn open_and_bootstrap(
             reason: format!("allow_extension_repositories remained {repository_policy}"),
         });
     }
-    drop(cache_lock);
 
     let spatial_preinstall = if config.install_spatial_before_lock {
         if config.no_network {
@@ -362,7 +479,7 @@ pub(crate) fn open_and_bootstrap(
     };
 
     let lock_started = Instant::now();
-    let unsigned_close = if channel.allows_unsigned_extensions() {
+    let unsigned_close = if any_unsigned_channel {
         conn.execute_batch("SET allow_unsigned_extensions = false;")
             .map_err(|error| BootstrapError::ConfigLock {
                 reason: format!("could not close the unsigned extension window: {error}"),
@@ -436,8 +553,9 @@ pub(crate) fn open_and_bootstrap(
     let extension_settings = extension_settings_snapshot(&conn)?;
     let lock_ms = millis(lock_started);
 
+    let duckice_loaded = duckice_state == DuckiceState::Loaded;
     let probe_started = Instant::now();
-    let probe = probe::collect_bootstrap_probes(&conn, config, channel)?;
+    let probe = probe::collect_bootstrap_probes(&conn, config, channel, duckice_loaded)?;
     let probes_ms = millis(probe_started);
 
     let golden_started = Instant::now();
@@ -460,6 +578,38 @@ pub(crate) fn open_and_bootstrap(
             ArtifactMismatch::PlaceholderGoldenHash,
         ));
     }
+    let duckice_golden = if let Some(duckice_cfg) = duckice_active_cfg {
+        let (actual_duckice_golden, duckice_rows) = probe::duckice_golden_bind_hash(&conn)?;
+        let duckice_placeholder = duckice_cfg.artifact.golden.result_sha256
+            == "<filled only after a verified bootstrap run>";
+        let duckice_expected =
+            (!duckice_placeholder).then(|| duckice_cfg.artifact.golden.result_sha256.clone());
+        let duckice_ok = duckice_expected
+            .as_ref()
+            .is_some_and(|value| value == &actual_duckice_golden);
+        if let Some(expected) = &duckice_expected {
+            if !duckice_ok {
+                return Err(BootstrapError::GoldenMismatch {
+                    expected: expected.clone(),
+                    actual: actual_duckice_golden,
+                });
+            }
+        } else if !allow_golden_placeholder {
+            return Err(BootstrapError::ArtifactMismatch(
+                ArtifactMismatch::PlaceholderGoldenHash,
+            ));
+        }
+        Some(GoldenResult {
+            fixture: duckice_cfg.artifact.golden.fixture.clone(),
+            query_id: duckice_cfg.artifact.golden.query_id.clone(),
+            expected: duckice_expected,
+            actual: actual_duckice_golden,
+            rows: duckice_rows,
+            ok: duckice_ok,
+        })
+    } else {
+        None
+    };
     let golden_ms = millis(golden_started);
 
     let report = BootstrapReport {
@@ -468,6 +618,12 @@ pub(crate) fn open_and_bootstrap(
         duckomo_version: probe.duckomo_version.clone(),
         channel,
         artifact_sha256: config.artifact.sha256_decompressed.clone(),
+        duckice: duckice_state,
+        duckice_version: probe.duckice_version.clone(),
+        duckice_channel: duckice_active_channel,
+        duckice_artifact_sha256: duckice_active_cfg
+            .map(|cfg| cfg.artifact.sha256_decompressed.clone()),
+        duckice_golden,
         httpfs,
         spatial: SpatialState::NotRequested,
         probe,
@@ -483,6 +639,7 @@ pub(crate) fn open_and_bootstrap(
             open: open_ms,
             httpfs: httpfs_ms,
             duckomo: duckomo_ms,
+            duckice: duckice_ms,
             lock: lock_ms,
             probes: probes_ms,
             golden: golden_ms,
@@ -605,6 +762,55 @@ fn validate_config(
             reason: "HTTPFS installation timeout may not exceed 15000 ms".to_owned(),
         });
     }
+    if let Some(duckice) = &config.duckice {
+        let duckice_channel = duckice
+            .channel()
+            .map_err(|reason| BootstrapError::Configuration { reason })?;
+        if duckice.artifact.platform != config.platform.as_str() {
+            return Err(BootstrapError::Configuration {
+                reason: format!(
+                    "duckice artifact platform {} does not match configured platform {}",
+                    duckice.artifact.platform,
+                    config.platform.as_str()
+                ),
+            });
+        }
+        if duckice.artifact.extension != "duckice"
+            || duckice.artifact.duckdb_version != probe::EXPECTED_DUCKDB_VERSION
+            || duckice.artifact.channel != duckice_channel.as_str()
+        {
+            return Err(BootstrapError::Configuration {
+                reason: "duckice artifact entry does not match the supported engine, extension, or channel"
+                    .to_owned(),
+            });
+        }
+        if allow_golden_placeholder {
+            duckice.artifact.validate_for_golden_measurement()?;
+        } else {
+            duckice.artifact.validate()?;
+        }
+        if !config.no_network {
+            if !duckice.artifact_path.is_file() {
+                return Err(BootstrapError::Configuration {
+                    reason: format!(
+                        "locked duckice artifact file does not exist: {}",
+                        duckice.artifact_path.display()
+                    ),
+                });
+            }
+            if duckice
+                .artifact_path
+                .file_name()
+                .and_then(|name| name.to_str())
+                != Some(duckice.artifact.file.as_str())
+            {
+                return Err(BootstrapError::Configuration {
+                    reason: "duckice artifact path filename does not match the lock entry"
+                        .to_owned(),
+                });
+            }
+        }
+    }
     Ok(())
 }
 
@@ -677,6 +883,7 @@ fn verified_artifact_path(
         })?;
     let dest_dir = ext_dir
         .join("omo-artifacts")
+        .join(entry.extension.as_str())
         .join(entry.version.as_str())
         .join(entry.channel.as_str())
         .join(entry.platform.as_str());
@@ -695,7 +902,7 @@ fn verified_artifact_path(
     }
     // DuckDB derives the extension entrypoint from this basename. Keep the canonical name
     // even for versioned GitHub release assets; the digest is verified before this cache path.
-    let dest = dest_dir.join("duckomo.duckdb_extension");
+    let dest = dest_dir.join(format!("{}.duckdb_extension", entry.extension));
     match fs::symlink_metadata(&dest) {
         Ok(metadata) if metadata.file_type().is_symlink() => {
             fs::remove_file(&dest).map_err(|error| BootstrapError::Configuration {
@@ -766,7 +973,8 @@ fn community_repository_name(entry: &ArtifactLockEntry) -> String {
             .collect::<String>()
     };
     format!(
-        "omo_duckomo_{}_{}_{}_{}",
+        "omo_{}_{}_{}_{}_{}",
+        component(&entry.extension),
         component(&entry.version),
         component(&entry.duckdb_version),
         component(&entry.platform),
@@ -1190,6 +1398,16 @@ fn load_selected_channel(
     load: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), BootstrapError> {
     load().map_err(|reason| BootstrapError::Duckomo {
+        channel: channel.as_str(),
+        reason,
+    })
+}
+
+fn load_duckice_channel(
+    channel: Channel,
+    load: impl FnOnce() -> Result<(), String>,
+) -> Result<(), BootstrapError> {
+    load().map_err(|reason| BootstrapError::Duckice {
         channel: channel.as_str(),
         reason,
     })

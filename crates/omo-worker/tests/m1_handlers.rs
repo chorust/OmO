@@ -67,6 +67,28 @@ impl WorkerBackend for M1MockBackend {
         }
         Ok(json!({ "views": views }))
     }
+    fn icechunk_catalog_list(&mut self, body: &Value) -> Result<Value, BackendError> {
+        Ok(json!({
+            "catalog_url": body["catalog_url"],
+            "entries": [{
+                "catalog_url": body["catalog_url"],
+                "collection_id": "noaa-gfs-forecast",
+                "status": "candidate"
+            }]
+        }))
+    }
+    fn icechunk_variables_list(&mut self, body: &Value) -> Result<Value, BackendError> {
+        Ok(json!({
+            "catalog_url": body["catalog_url"],
+            "collection_id": body["collection_id"],
+            "variables": [{
+                "variable": "temperature_2m",
+                "dimensions": ["init_time", "lead_time", "latitude", "longitude"],
+                "units": "degree_Celsius",
+                "status": "candidate"
+            }]
+        }))
+    }
     fn interrupt(&mut self, _request_id: u64) -> Result<(), String> {
         Ok(())
     }
@@ -169,7 +191,33 @@ fn m1_worker_dispatches_catalog_check_resolve_run_and_sql_session() {
     wait_for(5);
 
     writer
-        .write_all(&encode(Envelope::new(1, 0, 6, "shutdown", json!({}))))
+        .write_all(&encode(Envelope::new(
+            1,
+            0,
+            6,
+            "icechunk_catalog_list",
+            json!({"catalog_url": "https://stac.dynamical.org/catalog.json", "progress_hz": 0}),
+        )))
+        .unwrap();
+    wait_for(6);
+
+    writer
+        .write_all(&encode(Envelope::new(
+            1,
+            0,
+            7,
+            "icechunk_variables_list",
+            json!({
+                "catalog_url": "https://stac.dynamical.org/catalog.json",
+                "collection_id": "noaa-gfs-forecast",
+                "progress_hz": 0
+            }),
+        )))
+        .unwrap();
+    wait_for(7);
+
+    writer
+        .write_all(&encode(Envelope::new(1, 0, 8, "shutdown", json!({}))))
         .unwrap();
     assert_eq!(handle.join().unwrap(), WorkerExit::Shutdown);
 
@@ -191,6 +239,16 @@ fn m1_worker_dispatches_catalog_check_resolve_run_and_sql_session() {
     assert_eq!(non_progress[4].kind, "result");
     assert_eq!(non_progress[4].body["scan_metrics"]["bytes_read"], 2048);
     assert_eq!(non_progress[4].body["scan_metrics"]["duration_ms"], 42);
+    assert_eq!(non_progress[5].kind, "result");
+    assert_eq!(
+        non_progress[5].body["entries"][0]["collection_id"],
+        "noaa-gfs-forecast"
+    );
+    assert_eq!(non_progress[6].kind, "result");
+    assert_eq!(
+        non_progress[6].body["variables"][0]["variable"],
+        "temperature_2m"
+    );
     let series_stages: Vec<_> = events
         .iter()
         .filter(|e| e.request_id == 5 && e.kind == "progress")

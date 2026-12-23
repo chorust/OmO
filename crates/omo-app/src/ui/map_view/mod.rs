@@ -172,7 +172,7 @@ pub(super) struct MapController {
     busy_retry: Rc<Cell<Option<Instant>>>,
     field_retry: Rc<Cell<Option<Instant>>>,
     field_retries: Rc<Cell<u32>>,
-    autoloaded_for: Rc<RefCell<Option<(String, String)>>>,
+    autoloaded_for: Rc<RefCell<Option<(String, String, String)>>>,
     fit_pending: Rc<Cell<bool>>,
     pub(super) drag_last: Rc<Cell<Option<(f32, f32)>>>,
     wheel_accum: Rc<Cell<f32>>,
@@ -279,13 +279,16 @@ impl MapController {
             compute_graph: signal(None),
         };
 
-        // Auto-fit and auto-load whenever `(stations_hash, selected_entry)` changes while ready.
+        // Auto-fit and auto-load whenever `(stations_hash, selected_entry, discrete statistic)` changes while ready.
+        // Free-text `icechunk_init_time` / `icechunk_snapshot_id` inputs are NOT auto-submitted on every
+        // keystroke; they mark the preview stale until the user clicks Reload.
         let this = controller.clone();
         effect(move || {
             let ready = this.worker_ready.get();
             let catalog_ready = this.series.catalog.get().is_some();
             let laid_out = this.laid_out.get();
             let entry_id = this.series.selected_entry.get();
+            let statistic = this.series.icechunk_statistic.get();
             let hash = this
                 .series
                 .snapshot
@@ -295,30 +298,33 @@ impl MapController {
                 return;
             }
             if let Some(hash) = hash {
-                let pair = (hash, entry_id);
-                if this.autoloaded_for.borrow().as_ref() == Some(&pair) {
+                let selection = (hash, entry_id, statistic);
+                if this.autoloaded_for.borrow().as_ref() == Some(&selection) {
                     return;
                 }
                 let station_changed = this
                     .autoloaded_for
                     .borrow()
                     .as_ref()
-                    .is_none_or(|(prev_hash, _)| prev_hash != &pair.0);
-                *this.autoloaded_for.borrow_mut() = Some(pair);
+                    .is_none_or(|(prev_hash, _, _)| prev_hash != &selection.0);
+                *this.autoloaded_for.borrow_mut() = Some(selection);
                 this.bump_input_revision();
                 if station_changed {
                     this.initial_view();
                 }
                 this.request_field(None);
-            } else if this
-                .field
-                .get_untracked()
-                .as_ref()
-                .is_some_and(|f| f.entry_id != entry_id)
-            {
-                // Zero-station catalog switch on an already loaded map: mark stale and reload.
-                this.bump_input_revision();
-                this.request_field(None);
+            } else if let Some(loaded) = this.field.get_untracked() {
+                let prev = this.autoloaded_for.borrow().clone();
+                let changed = loaded.entry_id != entry_id
+                    || prev.as_ref().is_some_and(|(h, prev_entry, prev_stat)| {
+                        h.is_empty() && (prev_entry != &entry_id || prev_stat != &statistic)
+                    });
+                *this.autoloaded_for.borrow_mut() = Some((String::new(), entry_id, statistic));
+                if changed {
+                    // Zero-station catalog or 5D statistic switch on an already loaded map: mark stale and reload.
+                    this.bump_input_revision();
+                    this.request_field(None);
+                }
             }
         });
 
@@ -391,9 +397,18 @@ impl MapController {
             .unwrap_or_default();
         let field = Self::read_sig(self.field, tracked);
         let matching_field = field.as_ref().filter(|f| f.entry_id == catalog_entry_id);
-        let run_ref = matching_field
-            .map(|f| f.result.run.reference_time_utc.clone())
-            .unwrap_or_else(|| "latest_complete".into());
+        let ice_init = Self::read_sig(self.series.icechunk_init_time, tracked);
+        let ice_snap = Self::read_sig(self.series.icechunk_snapshot_id, tracked);
+        let ice_stat = Self::read_sig(self.series.icechunk_statistic, tracked);
+        let run_ref = if !ice_init.trim().is_empty() {
+            ice_init.trim().to_owned()
+        } else {
+            matching_field
+                .map(|f| f.result.run.reference_time_utc.clone())
+                .unwrap_or_else(|| "latest_complete".into())
+        };
+        let icechunk_snapshot_id = (!ice_snap.trim().is_empty()).then(|| ice_snap.trim().to_owned());
+        let icechunk_statistic = (!ice_stat.trim().is_empty()).then(|| ice_stat.trim().to_owned());
         let valid_time_utc = Self::read_sig(self.requested_valid_time, tracked)
             .or_else(|| matching_field.map(|f| f.result.valid_time_utc.clone()))
             .unwrap_or_default();
@@ -413,6 +428,8 @@ impl MapController {
             catalog_entry_id,
             catalog_version,
             run_ref,
+            icechunk_snapshot_id,
+            icechunk_statistic,
             valid_time_utc,
             color_palette,
             color_locked_range,
@@ -882,7 +899,12 @@ impl MapController {
 
     fn selected_entry(&self) -> Option<(omo_protocol::series::CatalogEntry, String)> {
         let entry = self.series.selected_catalog_entry()?;
-        let version = self.series.catalog.get_untracked()?.version;
+        let version = self
+            .series
+            .catalog
+            .get_untracked()
+            .map(|c| c.version)
+            .unwrap_or_else(|| "omo-catalog/1".to_owned());
         Some((entry, version))
     }
 
@@ -897,10 +919,25 @@ impl MapController {
                 .set("Select a ready catalog entry first.".into());
             return;
         };
-        let current = self
-            .field
-            .get_untracked()
-            .filter(|f| f.entry_id == entry.id);
+        let is_icechunk = entry.layout.kind == omo_protocol::series::ICECHUNK_LAYOUT_KIND;
+        let explicit_icechunk_run = if is_icechunk {
+            match self.series.icechunk_map_run_selector() {
+                Ok(MapRunSelector::Explicit(utc)) => Some(utc),
+                Ok(MapRunSelector::LatestComplete) => None,
+                Err(error) => {
+                    self.status.set(error);
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        let current = self.field.get_untracked().filter(|f| {
+            f.entry_id == entry.id
+                && explicit_icechunk_run
+                    .as_deref()
+                    .is_none_or(|utc| f.result.run.reference_time_utc == utc)
+        });
         let (run, valid) = match (&current, valid_time) {
             (Some(field), Some(valid)) => (
                 MapRunSelector::Explicit(field.result.run.reference_time_utc.clone()),
@@ -915,7 +952,10 @@ impl MapController {
                 {
                     self.lead_target.set(Some(self.lead_h.get_untracked()));
                 }
-                (MapRunSelector::LatestComplete, explicit_valid)
+                let run_selector = explicit_icechunk_run
+                    .map(MapRunSelector::Explicit)
+                    .unwrap_or(MapRunSelector::LatestComplete);
+                (run_selector, explicit_valid)
             }
         };
         self.requested_valid_time.set(valid.clone());
@@ -1178,12 +1218,8 @@ impl MapController {
         let field = self.field.get();
         let entry_attr = self
             .series
-            .catalog
-            .get()
-            .and_then(|cat| {
-                let id = self.series.selected_entry.get();
-                cat.entry_by_id(&id).map(|e| e.attribution.clone())
-            })
+            .selected_catalog_entry_tracked()
+            .map(|e| e.attribution)
             .unwrap_or_default();
         self.state.with(|state| {
             let mut archives = Vec::new();
@@ -1949,6 +1985,7 @@ impl MapController {
                             match result.source_layout {
                                 SourceLayout::DataSpatial => "data_spatial",
                                 SourceLayout::DataRun => "data_run",
+                                SourceLayout::Icechunk => "icechunk",
                             },
                             result
                                 .fallback_notice

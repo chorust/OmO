@@ -21,7 +21,8 @@ use omo_engine::{
 use omo_protocol::{
     result_ref::ResultLimits,
     series::{
-        CatalogCheckRequest, CatalogCheckResult, ResolveRunRequest, ResolveRunResult, RunSelector,
+        CatalogCheckRequest, CatalogCheckResult, ICECHUNK_LAYOUT_KIND, IcechunkCatalogListRequest,
+        IcechunkVariablesListRequest, ResolveRunRequest, ResolveRunResult, RunSelector,
         SeriesRequest, SeriesResultBody, SqlSessionRequest, SqlSessionResult,
     },
     state::FailKind,
@@ -255,6 +256,53 @@ struct BlockPayload {
     pixel_format: omo_protocol::data_source::BlockPixelFormat,
     decoder: omo_protocol::data_source::ValueDecoderSpec,
     provenance: omo_protocol::map::ValueProvenance,
+    source_object: Option<String>,
+    snapshot_id: Option<String>,
+}
+
+fn sample_regular_grid_tile_payloads(
+    grid: &omo_engine::map::raster::RegularGrid,
+    tiles: &[omo_protocol::map::TileCoord],
+    provenance: omo_protocol::map::ValueProvenance,
+    source_object: Option<String>,
+    snapshot_id: Option<String>,
+) -> Vec<BlockPayload> {
+    use omo_engine::map::raster::{PixelSampler, RegularSampler};
+    use omo_protocol::data_source::{BlockPixelFormat, ScalarDtype, ValueDecoderSpec};
+    const TILE_SIZE: u32 = omo_protocol::map::MAP_TILE_SIZE;
+
+    let sampler = RegularSampler::new(grid);
+    let mut payloads = Vec::with_capacity(tiles.len());
+    let mut row = vec![f32::NAN; TILE_SIZE as usize];
+    for &tile in tiles {
+        let mut bytes = Vec::with_capacity((TILE_SIZE * TILE_SIZE) as usize * 4);
+        for py in 0..TILE_SIZE {
+            sampler.sample_row(
+                tile.z,
+                u64::from(tile.y) * u64::from(TILE_SIZE) + u64::from(py),
+                u64::from(tile.x) * u64::from(TILE_SIZE),
+                &mut row,
+            );
+            for &value in &row {
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        payloads.push(BlockPayload {
+            tile,
+            bytes,
+            pixel_format: BlockPixelFormat::R32Float,
+            decoder: ValueDecoderSpec::IdentityFloat {
+                dtype: ScalarDtype::F32,
+                scale: 1.0,
+                offset: 0.0,
+                no_data: None,
+            },
+            provenance,
+            source_object: source_object.clone(),
+            snapshot_id: snapshot_id.clone(),
+        });
+    }
+    payloads
 }
 
 #[derive(Default)]
@@ -275,6 +323,15 @@ struct EngineBackend {
     block_arena: Option<omo_engine::block_arena::BlockArenaWriter>,
     block_sequence: u64,
     pmtiles: HashMap<String, CachedPmtiles>,
+    icechunk_grids: Vec<CachedIcechunkGrid>,
+}
+
+/// Bounded worker cache of fetched Icechunk regional grids for `DataSourceSpec::ZarrChunk`.
+struct CachedIcechunkGrid {
+    key: String,
+    grid: omo_engine::map::raster::RegularGrid,
+    repo_uri: String,
+    snapshot_id: String,
 }
 
 /// An open `.pmtiles` archive keyed by path; reopened when the file changes on disk.
@@ -285,6 +342,279 @@ struct CachedPmtiles {
 }
 
 impl EngineBackend {
+    fn fetch_zarr_chunk_grid(
+        &mut self,
+        source_hash: &str,
+        slice: &omo_engine::icechunk::IcechunkZarrSlice,
+        bbox: &omo_protocol::map::MapBbox,
+    ) -> Result<(omo_engine::map::raster::RegularGrid, String, String), BackendError> {
+        let spans_key = bbox
+            .lon_spans
+            .iter()
+            .map(|[lo, hi]| format!("{lo:.4}..{hi:.4}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let cache_key = format!(
+            "{source_hash}|{:.4},{:.4}|{spans_key}",
+            bbox.lat_min, bbox.lat_max
+        );
+        if let Some(pos) = self
+            .icechunk_grids
+            .iter()
+            .position(|entry| entry.key == cache_key)
+        {
+            let entry = self.icechunk_grids.remove(pos);
+            let out = (
+                entry.grid.clone(),
+                entry.repo_uri.clone(),
+                entry.snapshot_id.clone(),
+            );
+            self.icechunk_grids.push(entry);
+            return Ok(out);
+        }
+        let conn = self.conn.as_ref().ok_or("engine is not bootstrapped")?;
+        if !conn.capabilities().icechunk {
+            return Err(BackendError::typed(
+                FailKind::Capability("capability `icechunk` is unavailable".into()),
+                "capability `icechunk` is unavailable",
+            ));
+        }
+        let fetched = omo_engine::icechunk::fetch_bbox_slice(
+            conn,
+            &slice.layout,
+            &slice.variable,
+            &slice.init_time_utc,
+            slice.lead_hours,
+            bbox,
+            None,
+            None,
+            Some(&self.series_cancel),
+        )
+        .map_err(map_fetch_error)?;
+        let grid = omo_engine::icechunk::regular_grid_from_bbox_points(&fetched.points, bbox)
+            .map_err(map_fetch_error)?;
+        let repo_uri = fetched.resolved_repo_uri;
+        let snapshot_id = fetched.resolved_snapshot_id;
+        if self.icechunk_grids.len() >= 4 {
+            self.icechunk_grids.remove(0);
+        }
+        self.icechunk_grids.push(CachedIcechunkGrid {
+            key: cache_key,
+            grid: grid.clone(),
+            repo_uri: repo_uri.clone(),
+            snapshot_id: snapshot_id.clone(),
+        });
+        Ok((grid, repo_uri, snapshot_id))
+    }
+
+    fn map_load_icechunk_field(
+        &mut self,
+        req: &omo_protocol::map::LoadFieldRequest,
+    ) -> Result<Value, BackendError> {
+        use omo_protocol::map::{LoadFieldResult, MapRunSelector};
+        use omo_protocol::series::ForecastRun;
+
+        let layout = omo_engine::icechunk::require_icechunk_layout(&req.catalog_entry)
+            .map_err(|error| {
+                BackendError::typed(
+                    FailKind::InvalidArgument(error.to_string()),
+                    "invalid icechunk catalog entry",
+                )
+            })?
+            .clone();
+        let (mut run, valid_time_target, lead_h, pinned_repo, pinned_snap) = {
+            let conn = self.conn.as_ref().ok_or("engine is not bootstrapped")?;
+            if !conn.capabilities().icechunk {
+                return Err(BackendError::typed(
+                    FailKind::Capability("capability `icechunk` is unavailable".into()),
+                    "capability `icechunk` is unavailable",
+                ));
+            }
+            match &req.run {
+                MapRunSelector::LatestComplete => {
+                    let run = omo_engine::icechunk::resolve_icechunk_run(
+                        conn,
+                        &req.catalog_entry,
+                        RunRef::LatestComplete,
+                    )
+                    .map_err(map_run_error)?;
+                    let ref_unix = omo_protocol::utc::parse_utc_rfc3339(&run.reference_time_utc)
+                        .ok_or_else(|| {
+                            BackendError::new("resolved icechunk reference_time_utc is invalid")
+                        })?;
+                    let (target_valid, lead_h) = match req.valid_time_utc.as_deref() {
+                        None => {
+                            let valid = run.valid_times.first().cloned().unwrap_or_else(|| {
+                                omo_protocol::utc::format_utc_rfc3339(
+                                    ref_unix + i64::from(layout.first_lead_h) * 3600,
+                                )
+                            });
+                            let valid_unix =
+                                omo_protocol::utc::parse_utc_rfc3339(&valid).unwrap_or(ref_unix);
+                            let lead = ((valid_unix - ref_unix).max(0) / 3600) as u32;
+                            (valid, lead)
+                        }
+                        Some(requested) => {
+                            let canonical =
+                                omo_engine::catalog::run::canonicalize_utc(requested).map_err(
+                                    |error| {
+                                        BackendError::typed(
+                                            FailKind::ValidTimeUnavailable,
+                                            format!("invalid valid_time_utc: {error}"),
+                                        )
+                                    },
+                                )?;
+                            let valid_unix =
+                                omo_protocol::utc::parse_utc_rfc3339(&canonical).ok_or_else(
+                                    || {
+                                        BackendError::typed(
+                                            FailKind::ValidTimeUnavailable,
+                                            format!("invalid valid_time_utc `{canonical}`"),
+                                        )
+                                    },
+                                )?;
+                            let delta = valid_unix - ref_unix;
+                            if delta < 0 || delta % 3600 != 0 {
+                                return Err(BackendError::typed(
+                                    FailKind::ValidTimeUnavailable,
+                                    format!(
+                                        "valid time {canonical} is not a whole-hour lead from {}",
+                                        run.reference_time_utc
+                                    ),
+                                ));
+                            }
+                            (canonical, (delta / 3600) as u32)
+                        }
+                    };
+                    let pinned_repo = (!run.object_url.is_empty()).then(|| run.object_url.clone());
+                    let pinned_snap = run.meta_etag.clone();
+                    (run, target_valid, lead_h, pinned_repo, pinned_snap)
+                }
+                MapRunSelector::Explicit(utc) => {
+                    let (canonical, cycle, horizon_h) =
+                        omo_engine::icechunk::parse_explicit_init_time(&req.catalog_entry, utc)
+                            .map_err(|error| {
+                                BackendError::typed(
+                                    FailKind::InvalidArgument(error.to_string()),
+                                    "invalid explicit init_time",
+                                )
+                            })?;
+                    let ref_unix = omo_protocol::utc::parse_utc_rfc3339(&canonical)
+                        .ok_or_else(|| BackendError::new("invalid explicit init_time"))?;
+                    let (target_valid, lead_h) = match req.valid_time_utc.as_deref() {
+                        None => (
+                            omo_protocol::utc::format_utc_rfc3339(
+                                ref_unix + i64::from(layout.first_lead_h) * 3600,
+                            ),
+                            layout.first_lead_h,
+                        ),
+                        Some(requested) => {
+                            let canonical_valid =
+                                omo_engine::catalog::run::canonicalize_utc(requested).map_err(
+                                    |error| {
+                                        BackendError::typed(
+                                            FailKind::ValidTimeUnavailable,
+                                            format!("invalid valid_time_utc: {error}"),
+                                        )
+                                    },
+                                )?;
+                            let valid_unix =
+                                omo_protocol::utc::parse_utc_rfc3339(&canonical_valid)
+                                    .ok_or_else(|| {
+                                        BackendError::typed(
+                                            FailKind::ValidTimeUnavailable,
+                                            format!("invalid valid_time_utc `{canonical_valid}`"),
+                                        )
+                                    })?;
+                            let delta = valid_unix - ref_unix;
+                            if delta < 0 || delta % 3600 != 0 {
+                                return Err(BackendError::typed(
+                                    FailKind::ValidTimeUnavailable,
+                                    format!(
+                                        "valid time {canonical_valid} is not a whole-hour lead from {canonical}"
+                                    ),
+                                ));
+                            }
+                            (canonical_valid, (delta / 3600) as u32)
+                        }
+                    };
+                    let valid_times = omo_engine::icechunk::synthetic_icechunk_valid_times(
+                        &canonical,
+                        layout.first_lead_h,
+                        horizon_h,
+                        &layout.lead_steps,
+                        Some(&target_valid),
+                    );
+                    let run = ForecastRun {
+                        reference_time_utc: canonical,
+                        cycle,
+                        horizon_h,
+                        valid_times,
+                        object_url: layout.repo_uri.clone().unwrap_or_default(),
+                        meta_etag: layout.snapshot_id.clone(),
+                    };
+                    (
+                        run,
+                        target_valid,
+                        lead_h,
+                        layout.repo_uri.clone(),
+                        layout.snapshot_id.clone(),
+                    )
+                }
+            }
+        };
+
+        self.series_cancel.check().map_err(map_series_error)?;
+        self.report_stage("reading");
+        let loaded = {
+            let conn = self.conn.as_ref().ok_or("engine is not bootstrapped")?;
+            omo_engine::icechunk::load_icechunk_field(
+                conn,
+                &req.catalog_entry,
+                &req.field_id,
+                &run.reference_time_utc,
+                lead_h,
+                &req.bbox,
+                pinned_repo.as_deref(),
+                pinned_snap.as_deref(),
+                Some(&self.series_cancel),
+            )
+            .map_err(map_fetch_error)?
+        };
+        self.report_stage("writing");
+        let field = loaded.field;
+        if !field.source_object.is_empty() {
+            run.object_url = field.source_object.clone();
+        }
+        if field.object_version.is_some() {
+            run.meta_etag = field.object_version.clone();
+        }
+        let actual_valid = if field.valid_time_utc.is_empty() {
+            valid_time_target
+        } else {
+            field.valid_time_utc.clone()
+        };
+        if !run.valid_times.contains(&actual_valid) {
+            run.valid_times.push(actual_valid.clone());
+            run.valid_times.sort();
+            run.valid_times.dedup();
+        }
+        let result = LoadFieldResult {
+            field_id: field.field_id.clone(),
+            run,
+            valid_time_utc: actual_valid,
+            source_layout: field.source_layout,
+            fallback_notice: loaded.fallback_notice,
+            source_object: field.source_object.clone(),
+            object_version: field.object_version.clone(),
+            stats: field.stats.clone(),
+            coverage_bbox: field.coverage.clone(),
+            scan_metrics: loaded.metrics.to_json(),
+            readout_path: None,
+        };
+        self.fields.insert(field);
+        serde_json::to_value(result).map_err(|e| e.to_string().into())
+    }
     /// Open (or reuse) the archive at `path`.
     fn open_pmtiles(
         &mut self,
@@ -355,6 +685,8 @@ impl EngineBackend {
                 decoder: payload.decoder,
                 transport,
                 content_sha256,
+                source_object: payload.source_object,
+                snapshot_id: payload.snapshot_id,
             };
             if let Some(handle) = &self.local_http_handle {
                 handle
@@ -495,6 +827,8 @@ impl EngineBackend {
             },
             transport,
             content_sha256,
+            source_object: None,
+            snapshot_id: None,
         };
         if let Some(handle) = &self.local_http_handle {
             handle
@@ -594,6 +928,8 @@ impl EngineBackend {
                         pixel_format: BlockPixelFormat::Rgba8Unorm,
                         decoder: decoder.clone(),
                         provenance,
+                        source_object: None,
+                        snapshot_id: None,
                     });
                 }
             }
@@ -624,6 +960,8 @@ impl EngineBackend {
                         pixel_format: BlockPixelFormat::Rgba8Unorm,
                         decoder: decoder.clone(),
                         provenance,
+                        source_object: None,
+                        snapshot_id: None,
                     });
                 }
             }
@@ -632,7 +970,6 @@ impl EngineBackend {
                 variable,
                 slice_selector,
             } => {
-                use omo_engine::map::raster::{PixelSampler, RegularSampler};
                 let conn = self.conn.as_ref().ok_or("engine is not bootstrapped")?;
                 let data_dir = &self
                     .bootstrap_config
@@ -654,38 +991,41 @@ impl EngineBackend {
                     )
                 })?;
                 let grid = regular_grid_from_points(points)?;
-                let sampler = RegularSampler::new(&grid);
-                for tile in &request.tiles {
-                    let mut values =
-                        Vec::with_capacity(omo_protocol::map::MAP_TILE_SIZE.pow(2) as usize);
-                    let mut row = vec![f32::NAN; omo_protocol::map::MAP_TILE_SIZE as usize];
-                    for py in 0..omo_protocol::map::MAP_TILE_SIZE {
-                        sampler.sample_row(
-                            tile.z,
-                            u64::from(tile.y) * u64::from(omo_protocol::map::MAP_TILE_SIZE)
-                                + u64::from(py),
-                            u64::from(tile.x) * u64::from(omo_protocol::map::MAP_TILE_SIZE),
-                            &mut row,
-                        );
-                        values.extend_from_slice(&row);
-                    }
-                    let mut bytes = Vec::with_capacity(values.len() * 4);
-                    for value in values {
-                        bytes.extend_from_slice(&value.to_le_bytes());
-                    }
-                    payloads.push(BlockPayload {
-                        tile: *tile,
-                        bytes,
-                        pixel_format: BlockPixelFormat::R32Float,
-                        decoder: ValueDecoderSpec::IdentityFloat {
-                            dtype: omo_protocol::data_source::ScalarDtype::F32,
-                            scale: 1.0,
-                            offset: 0.0,
-                            no_data: None,
-                        },
-                        provenance,
-                    });
-                }
+                payloads.extend(sample_regular_grid_tile_payloads(
+                    &grid,
+                    &request.tiles,
+                    provenance,
+                    None,
+                    Some(snapshot_id.clone()),
+                ));
+            }
+            DataSourceSpec::ZarrChunk {
+                store_url,
+                variable,
+                selector,
+            } => {
+                let slice = omo_engine::icechunk::IcechunkZarrSlice::parse(
+                    store_url, variable, selector,
+                )
+                .map_err(|error| {
+                    BackendError::typed(
+                        FailKind::InvalidArgument(error.to_string()),
+                        "invalid ZarrChunk Icechunk selector",
+                    )
+                })?;
+                let padded_bbox = omo_engine::icechunk::pad_bbox_deg(
+                    &omo_engine::map::fetch::clip_bbox(&request.bbox, None, 0.0),
+                    1.0,
+                );
+                let (grid, repo_uri, snapshot_id) =
+                    self.fetch_zarr_chunk_grid(source_hash, &slice, &padded_bbox)?;
+                payloads.extend(sample_regular_grid_tile_payloads(
+                    &grid,
+                    &request.tiles,
+                    provenance,
+                    (!repo_uri.is_empty()).then_some(repo_uri),
+                    (!snapshot_id.is_empty()).then_some(snapshot_id),
+                ));
             }
             DataSourceSpec::OmField { .. } => {
                 return Err(BackendError::typed(
@@ -774,14 +1114,21 @@ impl EngineBackend {
                                     )
                                 })
                                 .unwrap_or_else(|| {
+                                    let kind_label = if field.source_layout
+                                        == omo_protocol::map::SourceLayout::Icechunk
+                                    {
+                                        "zarr_chunk"
+                                    } else {
+                                        "om_field"
+                                    };
                                     (
                                         content_sha.clone(),
-                                        "om_field".to_owned(),
+                                        kind_label.to_owned(),
                                         omo_protocol::map::ValueProvenance::NativeNumeric,
                                         serde_json::json!({"kind":"identity_float","dtype":"f32","scale":1.0,"offset":0.0}),
                                     )
                                 });
-                            source_metadata.push(serde_json::json!({
+                            let mut meta = serde_json::json!({
                                 "source_id": source_id,
                                 "source_hash": source_hash,
                                 "kind": kind,
@@ -795,13 +1142,39 @@ impl EngineBackend {
                                     "rejected_isolated_px": 0u64,
                                     "alpha_zero_px": 0u64,
                                 },
-                            }));
+                            });
+                            if field.source_layout == omo_protocol::map::SourceLayout::Icechunk
+                                && let Some(obj) = meta.as_object_mut()
+                            {
+                                if !field.source_object.is_empty() {
+                                    obj.insert(
+                                        "source_object".into(),
+                                        serde_json::json!(field.source_object),
+                                    );
+                                }
+                                if let Some(version) = &field.object_version {
+                                    obj.insert(
+                                        "object_version".into(),
+                                        serde_json::json!(version),
+                                    );
+                                    obj.insert("snapshot_id".into(), serde_json::json!(version));
+                                }
+                            }
+                            source_metadata.push(meta);
                         }
                         resampled
-                    } else if let Ok(source) = self.sources.get(source_id) {
-                        match source.spec() {
+                    } else if let Ok((spec, desc, last_block)) =
+                        self.sources.get(source_id).map(|source| {
+                            (
+                                source.spec().clone(),
+                                source.descriptor().clone(),
+                                source.blocks().last().cloned(),
+                            )
+                        })
+                    {
+                        match spec {
                             DataSourceSpec::InferenceTensor { .. } => {
-                                let block = source.blocks().last().cloned().ok_or_else(|| {
+                                let block = last_block.ok_or_else(|| {
                                     BackendError::typed(
                                         FailKind::InvalidArgument(format!(
                                             "inference source `{source_id}` has no published frame"
@@ -819,7 +1192,6 @@ impl EngineBackend {
                                     *interp,
                                 );
                                 if seen_sources.insert(source_id.clone()) {
-                                    let desc = source.descriptor();
                                     source_metadata.push(serde_json::json!({
                                         "source_id": source_id,
                                         "source_hash": desc.source_hash,
@@ -839,10 +1211,60 @@ impl EngineBackend {
                                 }
                                 resampled
                             }
+                            DataSourceSpec::ZarrChunk {
+                                store_url,
+                                variable,
+                                selector,
+                            } => {
+                                let slice = omo_engine::icechunk::IcechunkZarrSlice::parse(
+                                    &store_url, &variable, &selector,
+                                )
+                                .map_err(|error| {
+                                    BackendError::typed(
+                                        FailKind::InvalidArgument(error.to_string()),
+                                        "invalid ZarrChunk Icechunk selector",
+                                    )
+                                })?;
+                                let padded =
+                                    omo_engine::icechunk::pad_bbox_deg(&base.coverage, 1.0);
+                                let (grid, repo_uri, snapshot_id) =
+                                    self.fetch_zarr_chunk_grid(&desc.source_hash, &slice, &padded)?;
+                                let valid_px =
+                                    grid.values.iter().filter(|v| v.is_finite()).count() as u64;
+                                let total_px = grid.values.len() as u64;
+                                let content_sha = sha256_f32_slice(&grid.values);
+                                let resampled = resample_values_to_base(
+                                    &base.values,
+                                    &omo_engine::map::GridValues::Regular(grid),
+                                    *interp,
+                                );
+                                if seen_sources.insert(source_id.clone()) {
+                                    source_metadata.push(serde_json::json!({
+                                        "source_id": source_id,
+                                        "source_hash": desc.source_hash,
+                                        "kind": "zarr_chunk",
+                                        "provenance": desc.provenance,
+                                        "decoder": serde_json::to_value(&desc.decoder)
+                                            .unwrap_or_else(|_| serde_json::json!({})),
+                                        "source_object": repo_uri,
+                                        "object_version": snapshot_id,
+                                        "snapshot_id": snapshot_id,
+                                        "content_sha256s": [content_sha],
+                                        "decode_stats": {
+                                            "total_px": total_px,
+                                            "valid_px": valid_px,
+                                            "rejected_dist_px": 0u64,
+                                            "rejected_isolated_px": 0u64,
+                                            "alpha_zero_px": 0u64,
+                                        },
+                                    }));
+                                }
+                                resampled
+                            }
                             _ => {
                                 return Err(BackendError::typed(
                                     FailKind::InvalidArgument(format!(
-                                        "compute source `{source_id}` is not a loaded numeric field or published inference tensor"
+                                        "compute source `{source_id}` is not a loaded numeric field, ZarrChunk Icechunk source, or published inference tensor"
                                     )),
                                     "compute source is not loaded",
                                 ));
@@ -1044,11 +1466,14 @@ impl EngineBackend {
             .and_then(|n| n.to_str())
             .ok_or("export target has no file name")?
             .to_owned();
-        let engine = serde_json::json!({
+        let mut engine = serde_json::json!({
             "duckdb_version": report.duckdb_version,
             "duckomo_version": report.duckomo_version,
             "channel": report.channel.as_str(),
         });
+        if let (Some(version), Some(map)) = (&report.duckice_version, engine.as_object_mut()) {
+            map.insert("duckice_version".into(), serde_json::json!(version));
+        }
         let exported_at = omo_protocol::utc::now_utc_rfc3339();
         let stage_reporter = self.stage_reporter.clone();
         let sha256 = omo_engine::export::export_map_png(
@@ -1091,6 +1516,153 @@ impl EngineBackend {
         if let Some(reporter) = &self.stage_reporter {
             reporter.set_stage(stage);
         }
+    }
+
+    fn series_icechunk(
+        &mut self,
+        req: SeriesRequest,
+        stations: &[omo_engine::series::Station],
+        started: Instant,
+    ) -> Result<Value, BackendError> {
+        let conn = self.conn.as_ref().ok_or("engine is not bootstrapped")?;
+        if !conn.capabilities().icechunk {
+            return Err(BackendError::typed(
+                FailKind::Capability("capability `icechunk` is unavailable".into()),
+                "capability `icechunk` is unavailable",
+            ));
+        }
+        let layout = omo_engine::icechunk::require_icechunk_layout(&req.catalog_entry)
+            .map_err(map_icechunk_error)?;
+        let (mut forecast_run, pinned_repo_uri, pinned_snapshot_id) = match &req.run {
+            RunSelector::Explicit { reference_time_utc } => {
+                let (canonical, cycle, horizon_h) = omo_engine::icechunk::parse_explicit_init_time(
+                    &req.catalog_entry,
+                    reference_time_utc,
+                )
+                .map_err(map_run_error)?;
+                let run = omo_protocol::series::ForecastRun {
+                    reference_time_utc: canonical,
+                    cycle,
+                    horizon_h,
+                    valid_times: Vec::new(),
+                    object_url: layout.repo_uri.clone().unwrap_or_default(),
+                    meta_etag: layout.snapshot_id.clone(),
+                };
+                (run, layout.repo_uri.clone(), layout.snapshot_id.clone())
+            }
+            RunSelector::LatestComplete(_) => {
+                let run = omo_engine::icechunk::resolve_icechunk_run(
+                    conn,
+                    &req.catalog_entry,
+                    RunRef::LatestComplete,
+                )
+                .map_err(map_run_error)?;
+                let repo = (!run.object_url.is_empty()).then(|| run.object_url.clone());
+                let snap = run.meta_etag.clone();
+                (run, repo, snap)
+            }
+        };
+
+        let eff_window = effective_window(req.window, &forecast_run);
+        let series_stations = stations
+            .iter()
+            .map(|s| plan_g::SeriesStation {
+                station_id: s.station_id.clone(),
+                latitude: s.latitude,
+                longitude: s.longitude,
+            })
+            .collect::<Vec<_>>();
+
+        self.report_stage("reading");
+        let output = omo_engine::icechunk::run_station_series(
+            conn,
+            &req.catalog_entry,
+            &series_stations,
+            &forecast_run.reference_time_utc,
+            pinned_repo_uri.as_deref(),
+            pinned_snapshot_id.as_deref(),
+            &eff_window,
+            f64::from(req.max_distance_m),
+            Some(&self.series_cancel),
+        )
+        .map_err(map_series_error)?;
+        self.series_cancel.check().map_err(map_series_error)?;
+
+        forecast_run.object_url = output.resolved_repo_uri.clone();
+        forecast_run.meta_etag = (!output.resolved_snapshot_id.is_empty())
+            .then(|| output.resolved_snapshot_id.clone());
+        if !output.observed_valid_times.is_empty() {
+            forecast_run.valid_times = output.observed_valid_times.clone();
+        }
+
+        self.report_stage("writing");
+        let assembled = output.plan_output;
+        let result_ref = write_series_arrow(
+            &assembled.rows,
+            self.generation,
+            req.limits,
+            &self.result_root,
+            &req.result_id,
+        )
+        .map_err(map_series_error)?;
+        let matches_ref = write_matches_arrow(
+            &assembled.matches,
+            self.generation,
+            req.limits,
+            &self.result_root,
+            &req.result_id,
+        )
+        .map_err(map_series_error)?;
+        let parquet_path = write_series_parquet(
+            conn,
+            &assembled.rows,
+            self.generation,
+            &self.result_root,
+            &req.result_id,
+        )
+        .map_err(map_series_error)?;
+        let parquet_lit = quote_sql_literal(&parquet_path.to_string_lossy());
+        self.query_by_result.insert(
+            req.result_id.clone(),
+            QueryInfo {
+                sql: format!("SELECT * FROM read_parquet({parquet_lit})"),
+                rows: assembled.rows.len() as u64,
+            },
+        );
+        let plot_artifact =
+            create_plot_artifact(&result_ref, &self.result_root).map_err(|e| e.to_string())?;
+        let duration_ms = started.elapsed().as_millis() as u64;
+        let parquet_bytes = std::fs::metadata(&parquet_path)
+            .map(|meta| meta.len())
+            .unwrap_or(0);
+
+        let result_body = SeriesResultBody {
+            result_ref: serde_json::to_value(&result_ref).map_err(|e| e.to_string())?,
+            parquet_path: parquet_path.to_string_lossy().into_owned(),
+            matches_ref: serde_json::to_value(&matches_ref).map_err(|e| e.to_string())?,
+            plot_ref: plot_artifact
+                .reference
+                .as_ref()
+                .map(serde_json::to_value)
+                .transpose()
+                .map_err(|e| e.to_string())?,
+            run: forecast_run,
+            effective_window: eff_window,
+            plan: "Icechunk".to_owned(),
+            scan_metrics: serde_json::json!({
+                "snapshot_id": output.resolved_snapshot_id,
+                "repo_uri": output.resolved_repo_uri,
+                "statistic": output.statistic,
+                "units": output.observed_units,
+                "batches": output.batches_executed,
+                "output_parquet_bytes": parquet_bytes,
+                "duration_ms": duration_ms,
+                "matched_stations": assembled.matches.iter().filter(|m| matches!(m.status, plan_g::MatchStatus::Matched)).count(),
+                "total_stations": assembled.matches.len(),
+                "rows": assembled.rows.len(),
+            }),
+        };
+        serde_json::to_value(result_body).map_err(|e| e.to_string().into())
     }
 }
 
@@ -1676,7 +2248,11 @@ impl WorkerBackend for EngineBackend {
         let conn = self.conn.as_ref().ok_or("engine is not bootstrapped")?;
         let req: CatalogCheckRequest =
             serde_json::from_value(body.clone()).map_err(|e| e.to_string())?;
-        let readiness = check_readiness(conn, &req.entry);
+        let readiness = if req.entry.layout.kind == ICECHUNK_LAYOUT_KIND {
+            omo_engine::icechunk::check_icechunk_readiness(conn, &req.entry)
+        } else {
+            check_readiness(conn, &req.entry)
+        };
         let result = CatalogCheckResult {
             entry_id: req.entry.id,
             readiness,
@@ -1686,26 +2262,63 @@ impl WorkerBackend for EngineBackend {
 
     fn resolve_run(&mut self, body: &Value) -> Result<Value, BackendError> {
         let conn = self.conn.as_ref().ok_or("engine is not bootstrapped")?;
-        if !conn.capabilities().remote {
-            return Err(BackendError::typed(
-                FailKind::Capability("capability `remote` is unavailable".into()),
-                "capability `remote` is unavailable",
-            ));
-        }
         let req: ResolveRunRequest =
             serde_json::from_value(body.clone()).map_err(|e| e.to_string())?;
-        let source = ConnMetaSource {
-            conn,
-            entry: &req.entry,
-        };
         let selector = match &req.run {
             RunSelector::LatestComplete(_) => RunRef::LatestComplete,
             RunSelector::Explicit { reference_time_utc } => {
                 RunRef::Explicit(reference_time_utc.clone())
             }
         };
-        let run = resolve(&req.entry, &source, selector).map_err(map_run_error)?;
+        let run = if req.entry.layout.kind == ICECHUNK_LAYOUT_KIND {
+            omo_engine::icechunk::resolve_icechunk_run(conn, &req.entry, selector)
+                .map_err(map_run_error)?
+        } else {
+            if !conn.capabilities().remote {
+                return Err(BackendError::typed(
+                    FailKind::Capability("capability `remote` is unavailable".into()),
+                    "capability `remote` is unavailable",
+                ));
+            }
+            let source = ConnMetaSource {
+                conn,
+                entry: &req.entry,
+            };
+            resolve(&req.entry, &source, selector).map_err(map_run_error)?
+        };
         serde_json::to_value(ResolveRunResult { run }).map_err(|e| e.to_string().into())
+    }
+
+    fn icechunk_catalog_list(&mut self, body: &Value) -> Result<Value, BackendError> {
+        let conn = self.conn.as_ref().ok_or("engine is not bootstrapped")?;
+        let req: IcechunkCatalogListRequest =
+            serde_json::from_value(body.clone()).map_err(|e| {
+                BackendError::typed(
+                    FailKind::InvalidArgument(e.to_string()),
+                    "invalid icechunk_catalog_list request",
+                )
+            })?;
+        let result = omo_engine::icechunk::list_stac_catalog(conn, &req.catalog_url)
+            .map_err(map_icechunk_error)?;
+        serde_json::to_value(result).map_err(|e| e.to_string().into())
+    }
+
+    fn icechunk_variables_list(&mut self, body: &Value) -> Result<Value, BackendError> {
+        let conn = self.conn.as_ref().ok_or("engine is not bootstrapped")?;
+        let req: IcechunkVariablesListRequest =
+            serde_json::from_value(body.clone()).map_err(|e| {
+                BackendError::typed(
+                    FailKind::InvalidArgument(e.to_string()),
+                    "invalid icechunk_variables_list request",
+                )
+            })?;
+        let result = omo_engine::icechunk::list_stac_variables(
+            conn,
+            &req.catalog_url,
+            &req.collection_id,
+        )
+        .map_err(map_icechunk_error)?;
+        serde_json::to_value(result).map_err(|e| e.to_string().into())
     }
 
     /// `source_register` validates a source specification before storing its worker-local
@@ -1767,6 +2380,19 @@ impl WorkerBackend for EngineBackend {
                         "SnapshotGrid requires a gridded archive snapshot",
                     ));
                 }
+            }
+            DataSourceSpec::ZarrChunk {
+                store_url,
+                variable,
+                selector,
+            } => {
+                omo_engine::icechunk::IcechunkZarrSlice::parse(store_url, variable, selector)
+                    .map_err(|error| {
+                        BackendError::typed(
+                            FailKind::InvalidArgument(error.to_string()),
+                            "invalid ZarrChunk Icechunk selector",
+                        )
+                    })?;
             }
             DataSourceSpec::LocalPmtiles { path, .. } => {
                 let archive = self.open_pmtiles(path).map_err(|_| {
@@ -1938,6 +2564,51 @@ impl WorkerBackend for EngineBackend {
                 )
             })?;
             for (lon, lat, value) in points {
+                if !bbox_contains(&request.roi_bbox, lon, lat) {
+                    continue;
+                }
+                stats.total_px = stats.total_px.saturating_add(1);
+                stats.valid_px = stats.valid_px.saturating_add(u64::from(value.is_finite()));
+                rows.push((lon, lat, value));
+                if rows.len() > max_rows {
+                    break;
+                }
+            }
+            tiles.clear();
+        } else if let DataSourceSpec::ZarrChunk {
+            store_url,
+            variable,
+            selector,
+        } = &spec
+        {
+            let slice =
+                omo_engine::icechunk::IcechunkZarrSlice::parse(store_url, variable, selector)
+                    .map_err(|error| {
+                        BackendError::typed(
+                            FailKind::InvalidArgument(error.to_string()),
+                            "invalid ZarrChunk Icechunk selector",
+                        )
+                    })?;
+            let conn = self.conn.as_ref().ok_or("engine is not bootstrapped")?;
+            if !conn.capabilities().icechunk {
+                return Err(BackendError::typed(
+                    FailKind::Capability("capability `icechunk` is unavailable".into()),
+                    "capability `icechunk` is unavailable",
+                ));
+            }
+            let fetched = omo_engine::icechunk::fetch_bbox_slice(
+                conn,
+                &slice.layout,
+                &slice.variable,
+                &slice.init_time_utc,
+                slice.lead_hours,
+                &request.roi_bbox,
+                None,
+                None,
+                Some(&self.series_cancel),
+            )
+            .map_err(map_fetch_error)?;
+            for (lon, lat, value) in fetched.points {
                 if !bbox_contains(&request.roi_bbox, lon, lat) {
                     continue;
                 }
@@ -2205,6 +2876,13 @@ impl WorkerBackend for EngineBackend {
                 "numeric field is not loaded",
             ));
         };
+        let field_source_object = (field.source_layout
+            == omo_protocol::map::SourceLayout::Icechunk
+            && !field.source_object.is_empty())
+        .then(|| field.source_object.clone());
+        let field_snapshot_id = (field.source_layout == omo_protocol::map::SourceLayout::Icechunk)
+            .then(|| field.object_version.clone())
+            .flatten();
         let sampler = field.values.sampler();
         let mut payloads = Vec::with_capacity(request.tiles.len());
         for tile in &request.tiles {
@@ -2235,6 +2913,8 @@ impl WorkerBackend for EngineBackend {
                     no_data: None,
                 },
                 provenance: omo_protocol::map::ValueProvenance::NativeNumeric,
+                source_object: field_source_object.clone(),
+                snapshot_id: field_snapshot_id.clone(),
             });
         }
         self.publish_block_payloads(request_id, &request.source_id, payloads, request.transport)
@@ -2252,6 +2932,9 @@ impl WorkerBackend for EngineBackend {
             .ok_or("bootstrap config is missing")?;
         let req: LoadFieldRequest =
             serde_json::from_value(body.clone()).map_err(|e| e.to_string())?;
+        if req.catalog_entry.layout.kind == ICECHUNK_LAYOUT_KIND {
+            return self.map_load_icechunk_field(&req);
+        }
         let run = {
             let conn = self.conn.as_ref().ok_or("engine is not bootstrapped")?;
             if !conn.capabilities().remote {
@@ -2373,6 +3056,14 @@ impl WorkerBackend for EngineBackend {
                         });
                         continue;
                     };
+                    let field_source_object = (field.source_layout
+                        == omo_protocol::map::SourceLayout::Icechunk
+                        && !field.source_object.is_empty())
+                    .then(|| field.source_object.clone());
+                    let field_snapshot_id =
+                        (field.source_layout == omo_protocol::map::SourceLayout::Icechunk)
+                            .then(|| field.object_version.clone())
+                            .flatten();
                     let mut raw_tiles = Vec::with_capacity(req.tiles.len());
                     {
                         let sampler = field.values.sampler();
@@ -2420,6 +3111,8 @@ impl WorkerBackend for EngineBackend {
                                             no_data: None,
                                         },
                                     provenance: omo_protocol::map::ValueProvenance::NativeNumeric,
+                                    source_object: field_source_object.clone(),
+                                    snapshot_id: field_snapshot_id.clone(),
                                 }],
                                 omo_protocol::data_source::BlockTransportKind::ArenaSlice,
                             )?;
@@ -2495,6 +3188,8 @@ impl WorkerBackend for EngineBackend {
                                     decoder:
                                         omo_protocol::data_source::ValueDecoderSpec::DisplayOnly,
                                     provenance: omo_protocol::map::ValueProvenance::DisplayOnly,
+                                    source_object: None,
+                                    snapshot_id: None,
                                 }],
                                 omo_protocol::data_source::BlockTransportKind::ArenaSlice,
                             )?;
@@ -2592,6 +3287,9 @@ impl WorkerBackend for EngineBackend {
         let req: SeriesRequest = serde_json::from_value(body.clone()).map_err(|e| e.to_string())?;
         let stations = read_canonical_stations(std::path::Path::new(&req.stations_ref))
             .map_err(|e| e.to_string())?;
+        if req.catalog_entry.layout.kind == ICECHUNK_LAYOUT_KIND {
+            return self.series_icechunk(req, &stations, started);
+        }
 
         let (forecast_run, eff_window, time_index, version_before) = {
             let conn = self.conn.as_ref().ok_or("engine is not bootstrapped")?;
@@ -2952,6 +3650,18 @@ fn parse_rfc3339_utc_seconds(text: &str) -> Result<i64, String> {
         .ok_or_else(|| format!("invalid RFC 3339 UTC timestamp: {text}"))
 }
 
+fn map_icechunk_error(error: omo_engine::icechunk::IcechunkError) -> BackendError {
+    match error {
+        omo_engine::icechunk::IcechunkError::CapabilityUnavailable(ref msg) => {
+            BackendError::typed(FailKind::Capability(msg.clone()), msg.clone())
+        }
+        omo_engine::icechunk::IcechunkError::Invalid(ref msg) => {
+            BackendError::typed(FailKind::InvalidArgument(msg.clone()), msg.clone())
+        }
+        other => BackendError::new(other.to_string()),
+    }
+}
+
 fn map_run_error(error: RunError) -> BackendError {
     match error {
         RunError::NoCompleteRun => BackendError::typed(FailKind::NoCompleteRun, error.to_string()),
@@ -2983,6 +3693,10 @@ fn map_series_error(error: SeriesError) -> BackendError {
 fn map_fetch_error(error: omo_engine::map::fetch::FetchError) -> BackendError {
     use omo_engine::map::fetch::FetchError;
     match error {
+        FetchError::Cancelled => BackendError::typed(
+            FailKind::Cancelled(omo_protocol::state::CancelLevel::Interrupt),
+            "map field load interrupted",
+        ),
         FetchError::ValidTimeUnavailable(ref msg) => {
             BackendError::typed(FailKind::ValidTimeUnavailable, msg.clone())
         }
@@ -2991,6 +3705,9 @@ fn map_fetch_error(error: omo_engine::map::fetch::FetchError) -> BackendError {
         }
         FetchError::GridMismatch(ref msg) => {
             BackendError::typed(FailKind::GridMismatch, msg.clone())
+        }
+        FetchError::InvalidInput(ref msg) => {
+            BackendError::typed(FailKind::InvalidArgument(msg.clone()), msg.clone())
         }
         other => BackendError::new(other.to_string()),
     }
@@ -3436,6 +4153,7 @@ mod tests {
             artifact_path: data_dir.join("missing.duckdb_extension"),
             fixture_path: data_dir.join("missing.om"),
             artifact: entry,
+            duckice: None,
             platform: omo_engine::config::Platform::LinuxArm64,
             threads: Some(1),
             memory_limit: None,
@@ -3963,5 +4681,110 @@ mod tests {
             ]))
             .is_err()
         );
+    }
+
+    #[test]
+    fn zarr_chunk_source_register_validates_icechunk_selector_and_compute_graph() {
+        let mut backend = EngineBackend::default();
+        let valid_resp = backend
+            .source_register(&json!({
+                "request_id": 41,
+                "source_id": "gfs_t2m",
+                "spec": {
+                    "kind": "zarr_chunk",
+                    "store_url": "https://data.dynamical.org/noaa/gfs/forecast/v0.2.7.icechunk",
+                    "variable": "temperature_2m",
+                    "selector": {
+                        "init_time_utc": "2025-01-01T00:00:00Z",
+                        "lead_hours": 0,
+                        "snapshot_id": "74SR2FAATS3DC9PB21Q0"
+                    }
+                }
+            }))
+            .unwrap();
+        assert_eq!(valid_resp["descriptor"]["provenance"], "native_numeric");
+        assert_eq!(valid_resp["descriptor"]["supports_numeric_compute"], true);
+
+        // Reject missing init_time_utc.
+        let bad_selector = backend
+            .source_register(&json!({
+                "request_id": 42,
+                "source_id": "gfs_bad",
+                "spec": {
+                    "kind": "zarr_chunk",
+                    "store_url": "https://data.dynamical.org/noaa/gfs/forecast/v0.2.7.icechunk",
+                    "variable": "temperature_2m",
+                    "selector": {"lead_hours": 0}
+                }
+            }))
+            .unwrap_err();
+        assert!(matches!(bad_selector.kind, Some(FailKind::InvalidArgument(_))));
+
+        // Reject embedded credentials in store_url.
+        let bad_url = backend
+            .source_register(&json!({
+                "request_id": 43,
+                "source_id": "gfs_creds",
+                "spec": {
+                    "kind": "zarr_chunk",
+                    "store_url": "https://user:secret@example.test/repo.icechunk",
+                    "variable": "temperature_2m",
+                    "selector": {"init_time_utc": "2025-01-01T00:00:00Z", "lead_hours": 0}
+                }
+            }))
+            .unwrap_err();
+        assert!(matches!(bad_url.kind, Some(FailKind::InvalidArgument(_))));
+
+        // Compute graph validation accepts registered ZarrChunk as NativeNumeric.
+        let validated = backend
+            .compute_validate(&json!({
+                "request_id": 44,
+                "graph": {
+                    "output_node": "s",
+                    "nodes": [
+                        {"kind": "sample", "id": "s", "source_id": "gfs_t2m", "interp": "bilinear"}
+                    ]
+                }
+            }))
+            .unwrap();
+        assert_eq!(validated["valid"], true);
+        assert_eq!(validated["output_provenance"], "native_numeric");
+
+        // Icechunk cached fields in evaluate_export_graph report kind "zarr_chunk" and snapshot_id.
+        let mut ice_field = test_field();
+        ice_field.field_id = "ice-base".into();
+        ice_field.source_layout = omo_protocol::map::SourceLayout::Icechunk;
+        ice_field.source_object =
+            "https://data.dynamical.org/noaa/gfs/forecast/v0.2.7.icechunk".into();
+        ice_field.object_version = Some("74SR2FAATS3DC9PB21Q0".into());
+        backend.fields.insert(ice_field);
+        backend
+            .source_register(&json!({
+                "request_id": 45,
+                "source_id": "ice-base",
+                "spec": {
+                    "kind": "zarr_chunk",
+                    "store_url": "https://data.dynamical.org/noaa/gfs/forecast/v0.2.7.icechunk",
+                    "variable": "temperature_2m",
+                    "selector": {"init_time_utc": "2025-01-01T00:00:00Z", "lead_hours": 0}
+                }
+            }))
+            .unwrap();
+        let graph: omo_protocol::compute::ComputeGraph = serde_json::from_value(json!({
+            "output_node": "s",
+            "nodes": [
+                {"kind": "sample", "id": "s", "source_id": "ice-base", "interp": "nearest"}
+            ]
+        }))
+        .unwrap();
+        let (out, meta) = backend.evaluate_export_graph(&graph, "ice-base").unwrap();
+        assert_eq!(out.values.as_slice(), &[1.0, 2.0, 3.0, 4.0]);
+        assert_eq!(meta[0]["kind"], "zarr_chunk");
+        assert_eq!(
+            meta[0]["source_object"],
+            "https://data.dynamical.org/noaa/gfs/forecast/v0.2.7.icechunk"
+        );
+        assert_eq!(meta[0]["object_version"], "74SR2FAATS3DC9PB21Q0");
+        assert_eq!(meta[0]["snapshot_id"], "74SR2FAATS3DC9PB21Q0");
     }
 }

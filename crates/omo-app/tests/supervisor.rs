@@ -193,6 +193,8 @@ impl WorkerProcess for ScriptedWorker {
                 | "map_render_tiles"
                 | "map_inspect"
                 | "map_layer_probe"
+                | "icechunk_catalog_list"
+                | "icechunk_variables_list"
                 | "source_register"
                 | "block_acquire"
                 | "source_export_arrow"
@@ -522,6 +524,8 @@ fn map_request_kinds_are_tracked_and_crash_as_worker_crashed() {
         "map_render_tiles",
         "map_inspect",
         "map_layer_probe",
+        "icechunk_catalog_list",
+        "icechunk_variables_list",
         "source_register",
         "block_acquire",
         "source_export_arrow",

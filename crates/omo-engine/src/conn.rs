@@ -2,7 +2,7 @@ use duckdb::Connection;
 
 use crate::{
     bootstrap::{
-        BootstrapError, BootstrapReport, Capabilities, HttpfsState, SpatialState,
+        BootstrapError, BootstrapReport, Capabilities, DuckiceState, HttpfsState, SpatialState,
         open_and_bootstrap,
     },
     config::BootstrapConfig,
@@ -34,6 +34,7 @@ pub fn open_bootstrapped(config: BootstrapConfig) -> Result<BootstrappedConn, Bo
     let capabilities = Capabilities {
         remote: matches!(&report.httpfs, HttpfsState::Loaded | HttpfsState::Installed),
         spatial: matches!(&report.spatial, SpatialState::Loaded),
+        icechunk: matches!(&report.duckice, DuckiceState::Loaded),
     };
     Ok(BootstrappedConn {
         connection: Some(connection),
@@ -67,10 +68,13 @@ impl BootstrappedConn {
         let Some(connection) = self.connection.as_ref() else {
             return Err(BootstrapError::ConnectionDiscarded);
         };
-        if let Err(error) = probe::verify_required_functions(connection) {
+        if let Err(error) =
+            probe::verify_required_functions_for(connection, self.capabilities.icechunk)
+        {
             self.connection.take();
             self.capabilities.remote = false;
             self.capabilities.spatial = false;
+            self.capabilities.icechunk = false;
             return Err(error);
         }
         Ok(())
@@ -117,6 +121,23 @@ impl BootstrappedConn {
         })
     }
 
+    pub fn require_icechunk(&self) -> Result<(), BootstrapError> {
+        if self.capabilities.icechunk {
+            return Ok(());
+        }
+        let reason = match &self.report.duckice {
+            DuckiceState::NotConfigured => {
+                "duckice extension is not configured on this connection".to_owned()
+            }
+            DuckiceState::SkippedOffline(reason) => reason.clone(),
+            DuckiceState::Loaded => "duckice is not active on this connection".to_owned(),
+        };
+        Err(BootstrapError::CapabilityUnavailable {
+            capability: "icechunk",
+            reason,
+        })
+    }
+
     pub(crate) fn connection(&self) -> Result<&Connection, BootstrapError> {
         self.connection
             .as_ref()
@@ -133,6 +154,11 @@ impl BootstrappedConn {
     }
 
     #[cfg(feature = "test-support")]
+    pub fn set_capabilities_for_test(&mut self, capabilities: Capabilities) {
+        self.capabilities = capabilities;
+    }
+
+    #[cfg(feature = "test-support")]
     pub fn from_test_connection(connection: Connection) -> Self {
         use crate::bootstrap::{
             BootstrapReport, BootstrapTimings, GoldenResult, HttpfsState, R4Report, SpatialState,
@@ -144,6 +170,7 @@ impl BootstrappedConn {
             duckdb_version: "test".to_owned(),
             platform: "linux_arm64".to_owned(),
             duckomo_version: "v0.4.0".to_owned(),
+            duckice_version: None,
             channel: Channel::CommunitySigned,
             functions_present: Vec::new(),
         };
@@ -153,6 +180,11 @@ impl BootstrappedConn {
             duckomo_version: "v0.4.0".to_owned(),
             channel: Channel::CommunitySigned,
             artifact_sha256: "0".repeat(64),
+            duckice: DuckiceState::NotConfigured,
+            duckice_version: None,
+            duckice_channel: None,
+            duckice_artifact_sha256: None,
+            duckice_golden: None,
             httpfs: HttpfsState::Unavailable("test".to_owned()),
             spatial: SpatialState::NotRequested,
             probe,
@@ -180,6 +212,7 @@ impl BootstrappedConn {
             capabilities: Capabilities {
                 remote: false,
                 spatial: false,
+                icechunk: false,
             },
             report,
             generation: 0,

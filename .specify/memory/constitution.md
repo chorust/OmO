@@ -149,7 +149,14 @@ was created on 2026-10-14 and reached v0.5.1 on 2026-11-14.
   MUST NOT silently fall back from signed to unsigned.
 - "Loaded" is a property of one connection handle, never global app state. Every new
   connection, clone, worker restart, or TTL rebuild MUST go through `open_bootstrapped`.
-  The order is fixed: unsigned window (if any) / httpfs → duckomo → spatial only when needed.
+  The order is fixed: unsigned window (if any) / httpfs → duckomo → additional pinned
+  extensions (e.g., `duckice`) → spatial only when needed. When a connection explicitly
+  configures an unsigned extension alongside a `community-signed` extension (such as
+  `duckice` on `github-release-unsigned` with `duckomo` on `community-signed`), opening the
+  connection with `allow_unsigned_extensions = true` strictly for the bootstrap window is
+  permitted (since DuckDB requires enabling it at database open), provided every loaded
+  artifact passes its lock SHA-256 verification beforehand, no silent channel fallback occurs,
+  and `allow_unsigned_extensions = false` is set and verified before `lock_configuration = true`.
   Then the config is locked.
 - Bootstrap succeeds only when all probes pass: DuckDB `version()`, `PRAGMA platform`,
   duckomo `extension_version` exactly equal to the lock, the required functions present, and a

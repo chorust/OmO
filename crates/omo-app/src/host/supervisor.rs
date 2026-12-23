@@ -639,6 +639,8 @@ fn is_tracked_request(kind: &str) -> bool {
             | "series_plan"
             | "ensure_spatial"
             | "catalog_check"
+            | "icechunk_catalog_list"
+            | "icechunk_variables_list"
             | "resolve_run"
             | "series"
             | "sql_session"

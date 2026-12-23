@@ -341,12 +341,25 @@ pub(crate) fn publish_snapshot_locked_with(
     sidecar.data.bytes = bytes;
     if sidecar.engine.is_none() {
         let report = conn.report();
-        sidecar.engine = Some(serde_json::json!({
+        let mut engine = serde_json::json!({
             "duckdb_version": report.duckdb_version,
             "duckomo_version": report.duckomo_version,
             "channel": report.channel.as_str(),
             "artifact_sha256": report.artifact_sha256,
-        }));
+        });
+        if let (Some(version), Some(map)) = (&report.duckice_version, engine.as_object_mut()) {
+            map.insert("duckice_version".to_owned(), serde_json::json!(version));
+            if let Some(channel) = report.duckice_channel {
+                map.insert(
+                    "duckice_channel".to_owned(),
+                    serde_json::json!(channel.as_str()),
+                );
+            }
+            if let Some(sha) = &report.duckice_artifact_sha256 {
+                map.insert("duckice_artifact_sha256".to_owned(), serde_json::json!(sha));
+            }
+        }
+        sidecar.engine = Some(engine);
     }
     fs::write(
         staging.path().join("sidecar"),

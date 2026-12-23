@@ -173,6 +173,8 @@ mod tests {
                 byte_len: bytes.len() as u64,
             },
             content_sha256: format!("{:x}", Sha256::digest(bytes)),
+            source_object: None,
+            snapshot_id: None,
         }
     }
 

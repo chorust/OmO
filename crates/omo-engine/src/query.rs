@@ -45,6 +45,9 @@ pub fn execute_query(
         bytes: limits.bytes.min(cap.bytes),
     };
     validate_limits(limits).map_err(ResultWriteError::from)?;
+    if sql_requires_icechunk(sql) {
+        conn.require_icechunk()?;
+    }
     if sql_requires_remote(sql) {
         conn.require_remote()?;
     }
@@ -72,6 +75,18 @@ pub(crate) fn sql_requires_remote(sql: &str) -> bool {
     ["http://", "https://", "s3://"]
         .iter()
         .any(|scheme| normalized.contains(scheme))
+}
+
+pub(crate) fn sql_requires_icechunk(sql: &str) -> bool {
+    let normalized = sql.to_ascii_lowercase();
+    [
+        "read_icechunk",
+        "read_icechunk_regions",
+        "icechunk_catalog",
+        "icechunk_variables",
+    ]
+    .iter()
+    .any(|fn_name| normalized.contains(fn_name))
 }
 
 /// Bind `stations` (and optional `station_series`) temporary views on a bootstrapped connection.

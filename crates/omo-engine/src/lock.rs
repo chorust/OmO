@@ -73,6 +73,8 @@ pub enum ArtifactMismatch {
     PlaceholderGoldenHash,
 }
 
+pub const SUPPORTED_EXTENSIONS: [&str; 2] = ["duckomo", "duckice"];
+
 impl ArtifactLock {
     pub const SCHEMA: &'static str = "omo-artifact-lock/1";
 
@@ -87,7 +89,25 @@ impl ArtifactLock {
         duckdb_version: &str,
         platform: &str,
     ) -> Result<&ArtifactLockEntry, ArtifactMismatch> {
-        self.lookup_with_golden_policy(channel, version, duckdb_version, platform, true)
+        self.lookup_with_golden_policy(None, channel, version, duckdb_version, platform, true)
+    }
+
+    pub fn lookup_extension(
+        &self,
+        extension: &str,
+        channel: &str,
+        version: &str,
+        duckdb_version: &str,
+        platform: &str,
+    ) -> Result<&ArtifactLockEntry, ArtifactMismatch> {
+        self.lookup_with_golden_policy(
+            Some(extension),
+            channel,
+            version,
+            duckdb_version,
+            platform,
+            true,
+        )
     }
 
     /// Select a fully pinned artifact while allowing only the golden hash to remain a
@@ -100,11 +120,30 @@ impl ArtifactLock {
         duckdb_version: &str,
         platform: &str,
     ) -> Result<&ArtifactLockEntry, ArtifactMismatch> {
-        self.lookup_with_golden_policy(channel, version, duckdb_version, platform, false)
+        self.lookup_with_golden_policy(None, channel, version, duckdb_version, platform, false)
+    }
+
+    pub fn lookup_extension_for_golden_measurement(
+        &self,
+        extension: &str,
+        channel: &str,
+        version: &str,
+        duckdb_version: &str,
+        platform: &str,
+    ) -> Result<&ArtifactLockEntry, ArtifactMismatch> {
+        self.lookup_with_golden_policy(
+            Some(extension),
+            channel,
+            version,
+            duckdb_version,
+            platform,
+            false,
+        )
     }
 
     fn lookup_with_golden_policy(
         &self,
+        extension: Option<&str>,
         channel: &str,
         version: &str,
         duckdb_version: &str,
@@ -120,7 +159,8 @@ impl ArtifactLock {
             .entries
             .iter()
             .find(|entry| {
-                entry.channel == channel
+                extension.is_none_or(|expected| entry.extension == expected)
+                    && entry.channel == channel
                     && entry.version == version
                     && entry.duckdb_version == duckdb_version
                     && entry.platform == platform
@@ -151,7 +191,7 @@ impl ArtifactLockEntry {
     }
 
     pub fn validate(&self) -> Result<(), ArtifactMismatch> {
-        if self.extension != "duckomo" {
+        if !SUPPORTED_EXTENSIONS.contains(&self.extension.as_str()) {
             return Err(ArtifactMismatch::InvalidMetadata { field: "extension" });
         }
         if self.size == 0 || self.size_decompressed == 0 {

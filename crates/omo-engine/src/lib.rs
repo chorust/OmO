@@ -8,6 +8,7 @@ pub mod config;
 pub mod conn;
 pub mod export;
 pub mod grid;
+pub mod icechunk;
 pub mod limits;
 pub mod lock;
 pub mod map;
@@ -24,6 +25,6 @@ pub mod types;
 #[cfg(feature = "test-support")]
 pub mod test_support;
 
-pub use bootstrap::{BootstrapError, BootstrapReport, measure_bootstrap};
-pub use config::{BootstrapConfig, Channel, Platform};
+pub use bootstrap::{BootstrapError, BootstrapReport, DuckiceState, measure_bootstrap};
+pub use config::{BootstrapConfig, Channel, DuckiceBootstrapConfig, Platform};
 pub use conn::{BootstrappedConn, open_bootstrapped};

@@ -811,6 +811,8 @@ mod tests {
             decoder: ValueDecoderSpec::DisplayOnly,
             transport,
             content_sha256: digest,
+            source_object: None,
+            snapshot_id: None,
         }
     }
 

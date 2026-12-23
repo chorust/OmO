@@ -1,0 +1,28 @@
+{
+  "schema": "omo-artifact-lock/1",
+  "entries": [
+    {
+      "channel": "github-release-unsigned",
+      "extension": "duckice",
+      "version": "0.3.2",
+      "duckdb_version": "v2.0.0",
+      "platform": "linux_arm64",
+      "file": "duckice-v0.3.2-duckdb-v2.0.0-linux_arm64.duckdb_extension.gz",
+      "sha256": "6d7ed730353a2b625dadacfb393a21584b38b07fec256110fb1425eb752d366e",
+      "size": 13817021,
+      "sha256_decompressed": "712ea38f327bab3f2d90e21d35a0efa0e234a3c38b0cdfdbed55eb92be0b1024",
+      "size_decompressed": 42923022,
+      "source": {
+        "url": "https://github.com/chorust/duckice/releases/download/v0.3.2/duckice-v0.3.2-duckdb-v2.0.0-linux_arm64.duckdb_extension.gz",
+        "downloaded_at": "2026-12-23T01:15:00Z",
+        "release_tag": "v0.3.2",
+        "ref": "9fe9ebb1f07858198af69c44431572d8b1173d13"
+      },
+      "golden": {
+        "fixture": "offline-bind-v1",
+        "query_id": "describe-read-icechunk-v1",
+        "result_sha256": "ab10d19d6ea66e39a027395f8b3fafb7dee7687947309143a2251a661d92e25f"
+      }
+    }
+  ]
+}

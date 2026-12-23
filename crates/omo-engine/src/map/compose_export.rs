@@ -657,14 +657,20 @@ pub fn build_sidecar(
         .then_some(req.forecast.as_ref())
         .flatten()
         .map(|f| {
-            json!({
+            let mut value = json!({
                 "reference_time_utc": f.reference_time_utc,
                 "cycle": f.cycle,
                 "valid_time_utc": f.valid_time_utc,
                 "source_layout": f.source_layout,
                 "source_object": f.source_object,
                 "object_version": f.object_version,
-            })
+            });
+            if f.source_layout == omo_protocol::map::SourceLayout::Icechunk
+                && let Some(obj) = value.as_object_mut()
+            {
+                obj.insert("snapshot_id".into(), json!(f.object_version));
+            }
+            value
         });
     let color_scale = shows_forecast(req)
         .then_some(req.color_scale.as_ref())
@@ -737,7 +743,7 @@ pub fn build_sidecar(
             } else {
                 json!({})
             };
-            Some(json!({
+            let mut entry = json!({
                 "source_id": source_id,
                 "source_hash": source_hash,
                 "kind": kind,
@@ -749,7 +755,21 @@ pub fn build_sidecar(
                 },
                 "content_sha256s": content_sha256s,
                 "decode_stats": decode_stats,
-            }))
+            });
+            if is_forecast
+                && let Some(f) = req.forecast.as_ref()
+                && f.source_layout == omo_protocol::map::SourceLayout::Icechunk
+                && let Some(obj) = entry.as_object_mut()
+            {
+                if !f.source_object.is_empty() {
+                    obj.insert("source_object".into(), json!(f.source_object));
+                }
+                if let Some(version) = &f.object_version {
+                    obj.insert("object_version".into(), json!(version));
+                    obj.insert("snapshot_id".into(), json!(version));
+                }
+            }
+            Some(entry)
         })
         .collect::<Vec<_>>();
     let propagated_provenance = req

@@ -62,6 +62,15 @@ pub(crate) fn panel(
                             .child(text("Duckomo").app_class("text-[#7d877f] dark:text-[#9ba69e]"))
                             .child(text(move || report_text(bootstrap_report.get(), "duckomo_version"))))
                         .child(view().app_class("flex-row justify-between text-xs")
+                            .child(text("DuckIce").app_class("text-[#7d877f] dark:text-[#9ba69e]"))
+                            .child(text(move || {
+                                let report = bootstrap_report.get();
+                                match report.as_ref().and_then(|r| r.get("duckice_version")).and_then(Value::as_str) {
+                                    Some(ver) => ver.to_owned(),
+                                    None => report_text(report, "duckice"),
+                                }
+                            })))
+                        .child(view().app_class("flex-row justify-between text-xs")
                             .child(text("Channel / platform").app_class("text-[#7d877f] dark:text-[#9ba69e]"))
                             .child(text(move || format!("{} / {}", report_text(bootstrap_report.get(), "channel"), report_text(bootstrap_report.get(), "platform")))))
                         .child(view().app_class("flex-row justify-between text-xs")
@@ -99,18 +108,32 @@ fn scan_metrics_text(metrics: Option<Value>) -> String {
     let Some(metrics) = metrics else {
         return "Last scan metrics: none yet".into();
     };
-    let bytes = metrics
+    let format_bytes = |b: u64| {
+        if b >= 1_048_576 {
+            format!("{:.2} MiB ({b} B)", b as f64 / 1_048_576.0)
+        } else if b >= 1_024 {
+            format!("{:.1} KiB ({b} B)", b as f64 / 1_024.0)
+        } else {
+            format!("{b} B")
+        }
+    };
+    let remote_bytes = metrics
         .get("bytes_read")
         .or_else(|| metrics.get("bytes_fetched"))
-        .or_else(|| metrics.get("data_bytes"))
-        .and_then(Value::as_u64);
+        .and_then(Value::as_u64)
+        .filter(|&b| b > 0);
+    let data_bytes = metrics.get("data_bytes").and_then(Value::as_u64);
+    let output_bytes = metrics.get("output_parquet_bytes").and_then(Value::as_u64);
     let duration_ms = metrics.get("duration_ms").and_then(Value::as_u64);
-    let requests = metrics.get("read_requests").and_then(Value::as_u64);
-    let bytes_text = match bytes {
-        Some(b) if b >= 1_048_576 => format!("{:.2} MiB ({b} B)", b as f64 / 1_048_576.0),
-        Some(b) if b >= 1_024 => format!("{:.1} KiB ({b} B)", b as f64 / 1_024.0),
-        Some(b) => format!("{b} B"),
-        None => "n/a".into(),
+    let requests = metrics
+        .get("read_requests")
+        .or_else(|| metrics.get("batches"))
+        .and_then(Value::as_u64);
+    let bytes_text = match (remote_bytes, data_bytes, output_bytes) {
+        (Some(b), _, _) => format_bytes(b),
+        (None, Some(b), _) => format!("data {}", format_bytes(b)),
+        (None, None, Some(b)) => format!("out {} (remote n/a)", format_bytes(b)),
+        (None, None, None) => "n/a".into(),
     };
     let duration_text = match duration_ms {
         Some(ms) if ms >= 1_000 => format!("{:.2} s ({ms} ms)", ms as f64 / 1_000.0),

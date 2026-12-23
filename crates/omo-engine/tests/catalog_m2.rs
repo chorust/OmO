@@ -82,7 +82,7 @@ fn rejects_unknown_kind_missing_tokens_and_bad_base() {
 fn shipped_catalog_declares_data_spatial_for_the_default_entry() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../catalog/products.json");
     let catalog = Catalog::load(&path).unwrap();
-    assert_eq!(catalog.version, "2026-12-06.1");
+    assert_eq!(catalog.version, "2026-12-23.1");
     let entry = catalog.default_entry();
     let spatial = entry.spatial_layout.as_ref().expect("spatial_layout");
     assert_eq!(spatial.kind, "data_spatial");

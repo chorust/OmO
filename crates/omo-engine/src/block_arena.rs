@@ -373,6 +373,8 @@ mod tests {
             },
             transport,
             content_sha256,
+            source_object: None,
+            snapshot_id: None,
         }
     }
 
