@@ -17,6 +17,7 @@ pub enum MapRequestKind {
     Export,
     RenderTiles,
     Inspect,
+    ZarrCache,
 }
 
 impl MapRequestKind {
@@ -28,6 +29,7 @@ impl MapRequestKind {
             Self::Export => "export",
             Self::RenderTiles => "map_render_tiles",
             Self::Inspect => "map_inspect",
+            Self::ZarrCache => "zarr_cache",
         }
     }
 
@@ -38,6 +40,7 @@ impl MapRequestKind {
             "export" => Some(Self::Export),
             "map_render_tiles" => Some(Self::RenderTiles),
             "map_inspect" => Some(Self::Inspect),
+            "zarr_cache" => Some(Self::ZarrCache),
             _ => None,
         }
     }
@@ -79,6 +82,11 @@ pub struct TilesIntent {
 #[derive(Clone, Debug, PartialEq)]
 pub struct InspectIntent {
     pub field_revision: u64,
+    pub body: Value,
+}
+/// Request a native Zarr cache status/configuration/clear operation.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CacheIntent {
     pub body: Value,
 }
 
@@ -160,6 +168,7 @@ pub struct MapRequestScheduler {
     queued_export: Option<ExportIntent>,
     queued_tiles: Option<TilesIntent>,
     queued_inspect: Option<InspectIntent>,
+    queued_cache: Option<CacheIntent>,
     /// Newest field revision ever submitted.
     latest_requested: u64,
     last_good: Option<(u64, Value)>,
@@ -177,6 +186,7 @@ impl MapRequestScheduler {
             queued_export: None,
             queued_tiles: None,
             queued_inspect: None,
+            queued_cache: None,
             latest_requested: 0,
             last_good: None,
             state: FieldState::Idle,
@@ -295,6 +305,10 @@ impl MapRequestScheduler {
         self.queued_inspect = Some(intent);
         self.pump_if_idle()
     }
+    pub fn submit_cache(&mut self, intent: CacheIntent) -> Vec<MapAction> {
+        self.queued_cache = Some(intent);
+        self.pump_if_idle()
+    }
 
     /// Cancel user-initiated map work (`FR-019`, `US1.6`): drop queued map requests and
     /// return the active request `(request_id, kind)` to interrupt if one has not already been
@@ -304,6 +318,7 @@ impl MapRequestScheduler {
         self.queued_export = None;
         self.queued_tiles = None;
         self.queued_inspect = None;
+        self.queued_cache = None;
         let running = self.running.as_mut()?;
         if running.interrupt_sent {
             return None;
@@ -345,6 +360,9 @@ impl MapRequestScheduler {
                 tiles.field_revision,
                 tiles.body,
             )];
+        }
+        if let Some(cache) = self.queued_cache.take() {
+            return vec![self.start(MapRequestKind::ZarrCache, 0, cache.body)];
         }
         if let Some(inspect) = self.queued_inspect.take() {
             return vec![self.start(
@@ -454,6 +472,20 @@ impl MapRequestScheduler {
 
     /// The worker process was replaced: in-flight and queued work is gone, and the worker's
     /// field cache with it, so a previously good field is now only a stale picture.
+    /// Drop all field and queued request state when source access is revoked.
+    pub fn clear(&mut self) {
+        self.running = None;
+        self.queued_field = None;
+        self.queued_probes.clear();
+        self.queued_export = None;
+        self.queued_tiles = None;
+        self.queued_inspect = None;
+        self.queued_cache = None;
+        self.latest_requested = 0;
+        self.last_good = None;
+        self.state = FieldState::Idle;
+    }
+
     pub fn worker_restarted(&mut self) {
         self.running = None;
         self.queued_field = None;
@@ -461,6 +493,7 @@ impl MapRequestScheduler {
         self.queued_export = None;
         self.queued_tiles = None;
         self.queued_inspect = None;
+        self.queued_cache = None;
         if let Some((revision, loaded)) = self.last_good.clone() {
             self.state = FieldState::Stale {
                 revision,

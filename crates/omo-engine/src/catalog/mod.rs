@@ -50,6 +50,8 @@ pub enum CatalogError {
     InvalidArchiveLayout { detail: String },
     #[error("invalid icechunk_layout: {detail}")]
     InvalidIcechunkLayout { detail: String },
+    #[error("invalid zarr statistics layout: {detail}")]
+    InvalidZarrLayout { detail: String },
     #[error("default window {start}–{end} h is outside the declared cycle horizons")]
     WindowOutsideHorizons { start: u32, end: u32 },
     #[error("catalog has no entries")]
@@ -80,6 +82,9 @@ impl Catalog {
             }
             CatalogValidationError::InvalidIcechunkLayout { detail } => {
                 CatalogError::InvalidIcechunkLayout { detail }
+            }
+            CatalogValidationError::InvalidZarrLayout { detail } => {
+                CatalogError::InvalidZarrLayout { detail }
             }
             CatalogValidationError::WindowOutsideHorizons { start, end } => {
                 CatalogError::WindowOutsideHorizons { start, end }

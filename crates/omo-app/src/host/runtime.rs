@@ -214,7 +214,9 @@ fn run_bridge(
     let mut shutting_down = false;
 
     while !shutting_down {
-        match commands.recv_timeout(Duration::from_millis(20)) {
+        // UI commands wake this thread immediately on send; the timeout only bounds how long
+        // worker replies already queued in `supervisor` wait before we drain `supervisor.try_recv()`.
+        match commands.recv_timeout(Duration::from_millis(3)) {
             Ok(RuntimeCommand::Request {
                 job_id,
                 request_id,

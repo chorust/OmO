@@ -65,6 +65,7 @@ impl From<&str> for BackendError {
 #[derive(Clone)]
 pub struct StageReporter {
     stage: Arc<Mutex<&'static str>>,
+    details: Arc<Mutex<Option<Value>>>,
     emit: Arc<dyn Fn(&'static str, Value) + Send + Sync>,
 }
 
@@ -73,19 +74,34 @@ impl StageReporter {
         if let Ok(mut guard) = self.stage.lock() {
             *guard = stage;
         }
+        if let Ok(mut guard) = self.details.lock() {
+            *guard = None;
+        }
         (self.emit)(stage, Value::Null);
     }
     pub fn set_details(&self, stage: &'static str, details: Value) {
         if let Ok(mut guard) = self.stage.lock() {
             *guard = stage;
         }
+        if let Ok(mut guard) = self.details.lock() {
+            *guard = Some(details.clone());
+        }
         (self.emit)(stage, details);
+    }
+    pub fn current_stage(&self) -> &'static str {
+        self.stage
+            .lock()
+            .map(|guard| *guard)
+            .unwrap_or("reading")
     }
 }
 
 pub trait WorkerBackend: Send + 'static {
     fn set_generation(&mut self, _generation: u64) {}
     fn ready_metadata(&self) -> Value {
+        Value::Null
+    }
+    fn ready_capabilities(&self) -> Value {
         Value::Null
     }
     fn set_stage_reporter(&mut self, _reporter: Option<StageReporter>) {}
@@ -97,6 +113,9 @@ pub trait WorkerBackend: Send + 'static {
     fn query(&mut self, body: &Value) -> Result<Value, BackendError>;
     fn series_plan(&mut self, _body: &Value) -> Result<Value, BackendError> {
         Err("series_plan is unavailable".into())
+    }
+    fn zarr_discover(&mut self, _body: &Value) -> Result<Value, BackendError> {
+        Err("zarr_discover is unavailable".into())
     }
     fn catalog_check(&mut self, _body: &Value) -> Result<Value, BackendError> {
         Err("catalog_check is unavailable".into())
@@ -122,6 +141,12 @@ pub trait WorkerBackend: Send + 'static {
     fn map_load_field(&mut self, _body: &Value) -> Result<Value, BackendError> {
         Err("map_load_field is unavailable".into())
     }
+    fn map_load_zarr_field(
+        &mut self,
+        _request: &omo_protocol::map::LoadFieldRequest,
+    ) -> Result<Value, BackendError> {
+        Err("native Zarr map loading is unavailable".into())
+    }
     fn map_render_tiles(&mut self, _body: &Value) -> Result<Value, BackendError> {
         Err("map_render_tiles is unavailable".into())
     }
@@ -130,6 +155,9 @@ pub trait WorkerBackend: Send + 'static {
     }
     fn map_layer_probe(&mut self, _body: &Value) -> Result<Value, BackendError> {
         Err("map_layer_probe is unavailable".into())
+    }
+    fn zarr_cache(&mut self, _body: &Value) -> Result<Value, BackendError> {
+        Err("zarr_cache is unavailable".into())
     }
     /// 009 `source_register`: validate and register a declarative `DataSourceSpec`.
     fn source_register(&mut self, _body: &Value) -> Result<Value, BackendError> {
@@ -220,6 +248,11 @@ struct ActiveRequest {
     interrupted: bool,
 }
 
+enum LoopEvent<B> {
+    Input(Result<Vec<u8>, FrameError>),
+    Done(Box<(B, Result<Value, BackendError>)>),
+}
+
 fn serve_loop<R, W, L, B>(
     mut reader: R,
     stdout: &Arc<Mutex<W>>,
@@ -234,63 +267,72 @@ where
     B: WorkerBackend,
 {
     use std::sync::mpsc;
-    use std::time::Duration;
-    let (input_tx, input_rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        loop {
-            let frame = decode_frame(&mut reader);
-            let finished = frame.is_err();
-            if input_tx.send(frame).is_err() || finished {
-                break;
+    let (loop_tx, input_rx) = mpsc::channel::<LoopEvent<B>>();
+    {
+        let input_tx = loop_tx.clone();
+        std::thread::spawn(move || {
+            loop {
+                let frame = decode_frame(&mut reader);
+                let finished = frame.is_err();
+                if input_tx.send(LoopEvent::Input(frame)).is_err() || finished {
+                    break;
+                }
             }
-        }
-    });
-    let (done_tx, done_rx) = mpsc::channel::<(B, Result<Value, BackendError>)>();
+        });
+    }
     let mut backend = Some(backend);
     let mut active: Option<ActiveRequest> = None;
     let mut ready = false;
     loop {
-        if let Ok((returned_backend, outcome)) = done_rx.try_recv() {
-            backend = Some(returned_backend);
-            if let Some(active_request) = active.take() {
-                let request = active_request.request;
-                match outcome {
-                    Ok(result_ref) if request.kind == "export" => {
-                        send_event(stdout, &request, "export_committed", result_ref)?
-                    }
-                    Ok(payload) if is_plain_result_request(&request.kind) => {
-                        let mut body = match payload {
-                            Value::Object(map) => Value::Object(map),
-                            other => json!({ "payload": other }),
-                        };
-                        if let Some(obj) = body.as_object_mut() {
-                            obj.insert("request_id".into(), json!(request.request_id));
+        let frame = match input_rx.recv() {
+            Ok(LoopEvent::Done(done)) => {
+                let (returned_backend, outcome) = *done;
+                backend = Some(returned_backend);
+                if let Some(active_request) = active.take() {
+                    let request = active_request.request;
+                    match outcome {
+                        Err(error) if active_request.interrupted => send_failed(
+                            stdout,
+                            &request,
+                            FailKind::Cancelled(CancelLevel::Interrupt),
+                            &error.message,
+                        )?,
+                        Ok(_) if active_request.interrupted && request.kind != "export" => send_failed(
+                            stdout,
+                            &request,
+                            FailKind::Cancelled(CancelLevel::Interrupt),
+                            "request was cancelled before result publication",
+                        )?,
+                        Ok(result_ref) if request.kind == "export" => {
+                            send_event(stdout, &request, "export_committed", result_ref)?
                         }
-                        send_event(stdout, &request, "result", body)?
-                    }
-                    Ok(query_result) => send_event(
-                        stdout,
-                        &request,
-                        "result",
-                        query_result_event_body(request.request_id, query_result),
-                    )?,
-                    Err(error) if active_request.interrupted => send_failed(
-                        stdout,
-                        &request,
-                        FailKind::Cancelled(CancelLevel::Interrupt),
-                        &error.message,
-                    )?,
-                    Err(error) => {
-                        let fail_kind = classify_task_failure(&request.kind, &error);
-                        send_failed(stdout, &request, fail_kind, &error.message)?;
+                        Ok(payload) if is_plain_result_request(&request.kind) => {
+                            let mut body = match payload {
+                                Value::Object(map) => Value::Object(map),
+                                other => json!({ "payload": other }),
+                            };
+                            if let Some(obj) = body.as_object_mut() {
+                                obj.insert("request_id".into(), json!(request.request_id));
+                            }
+                            send_event(stdout, &request, "result", body)?
+                        }
+                        Ok(query_result) => send_event(
+                            stdout,
+                            &request,
+                            "result",
+                            query_result_event_body(request.request_id, query_result),
+                        )?,
+                        Err(error) => {
+                            let fail_kind = classify_task_failure(&request.kind, &error);
+                            send_failed(stdout, &request, fail_kind, &error.message)?;
+                        }
                     }
                 }
+                continue;
             }
-        }
-        let frame = match input_rx.recv_timeout(Duration::from_millis(20)) {
-            Ok(Ok(frame)) => frame,
-            Ok(Err(FrameError::TruncatedLength { actual: 0 }))
-            | Err(mpsc::RecvTimeoutError::Disconnected) => {
+            Ok(LoopEvent::Input(Ok(frame))) => frame,
+            Ok(LoopEvent::Input(Err(FrameError::TruncatedLength { actual: 0 })))
+            | Err(mpsc::RecvError) => {
                 if let Some(ActiveRequest {
                     cancel: Some(cancel),
                     ..
@@ -300,8 +342,7 @@ where
                 }
                 return Ok(WorkerExit::InputClosed);
             }
-            Ok(Err(error)) => return Err(error.into()),
-            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Ok(LoopEvent::Input(Err(error))) => return Err(error.into()),
         };
         let request: Envelope<MessageBody> = serde_json::from_slice(&frame)?;
         if request.v != PROTOCOL_VERSION {
@@ -337,6 +378,10 @@ where
                     Ok(report) => {
                         ready = true;
                         let mut ready_body = json!({"bootstrap_report": report});
+                        let capabilities = engine.ready_capabilities();
+                        if !capabilities.is_null() {
+                            ready_body["capabilities"] = capabilities;
+                        }
                         let metadata = engine.ready_metadata();
                         if !metadata.is_null() {
                             ready_body["local_http"] = metadata;
@@ -384,10 +429,11 @@ where
                         object.insert("request_id".into(), json!(request.request_id));
                     }
                 }
-                let tx = done_tx.clone();
+                let tx = loop_tx.clone();
                 let task_kind = request.kind.clone();
                 let initial_stage = match task_kind.as_str() {
-                    "series" | "map_load_field" => "planning",
+                    "series" | "map_load_field" | "zarr_discover" | "catalog_check"
+                    | "resolve_run" => "planning",
                     "map_render_tiles" | "map_inspect" | "map_layer_probe" => "reading",
                     "export" => "writing",
                     _ => "reading",
@@ -407,6 +453,7 @@ where
                     let result = match task_kind.as_str() {
                         "export" => engine.export(&body),
                         "series_plan" => engine.series_plan(&body),
+                        "zarr_discover" => engine.zarr_discover(&body),
                         "catalog_check" => engine.catalog_check(&body),
                         "resolve_run" => engine.resolve_run(&body),
                         "series" => engine.series(&body),
@@ -417,6 +464,7 @@ where
                         "map_render_tiles" => engine.map_render_tiles(&body),
                         "map_inspect" => engine.map_inspect(&body),
                         "map_layer_probe" => engine.map_layer_probe(&body),
+                        "zarr_cache" => engine.zarr_cache(&body),
                         "source_register" => engine.source_register(&body),
                         "block_acquire" => engine.block_acquire(&body),
                         "source_export_arrow" => engine.source_export_arrow(&body),
@@ -430,7 +478,7 @@ where
                     };
                     engine.set_stage_reporter(None);
                     progress.stop();
-                    let _ = tx.send((engine, result));
+                    let _ = tx.send(LoopEvent::Done(Box::new((engine, result))));
                 });
                 active = Some(ActiveRequest {
                     request,
@@ -549,6 +597,7 @@ fn is_feature_009_request(kind: &str) -> bool {
             | "source_export_arrow"
             | "compute_validate"
             | "inference_tensor_publish"
+            | "zarr_cache"
     )
 }
 
@@ -556,7 +605,8 @@ fn is_feature_009_request(kind: &str) -> bool {
 fn is_plain_result_request(kind: &str) -> bool {
     matches!(
         kind,
-        "catalog_check"
+        "zarr_discover"
+            | "catalog_check"
             | "resolve_run"
             | "series"
             | "sql_session"
@@ -666,6 +716,7 @@ impl ProgressEmitter {
     {
         let stop = Arc::new(AtomicBool::new(false));
         let stage = Arc::new(Mutex::new(initial_stage));
+        let details = Arc::new(Mutex::new(None::<Value>));
         let sequence = Arc::new(AtomicU64::new(0));
         let started = Instant::now();
 
@@ -696,6 +747,7 @@ impl ProgressEmitter {
             });
         let reporter = StageReporter {
             stage: Arc::clone(&stage),
+            details: Arc::clone(&details),
             emit: Arc::clone(&emit_fn),
         };
 
@@ -704,6 +756,7 @@ impl ProgressEmitter {
         }
         let thread_stop = Arc::clone(&stop);
         let thread_stage = Arc::clone(&stage);
+        let thread_details = Arc::clone(&details);
         let thread = thread::spawn(move || {
             let period = Duration::from_nanos(1_000_000_000 / hz);
             loop {
@@ -715,18 +768,26 @@ impl ProgressEmitter {
                     .lock()
                     .map(|guard| *guard)
                     .unwrap_or(initial_stage);
+                let current_details = thread_details
+                    .lock()
+                    .ok()
+                    .and_then(|guard| guard.clone());
                 let seq = sequence.fetch_add(1, Ordering::Relaxed).saturating_add(1);
+                let mut payload = json!({
+                    "request_id": request.request_id,
+                    "stage": current_stage,
+                    "elapsed_ms": started.elapsed().as_millis() as u64,
+                    "sequence": seq,
+                });
+                if let Some(current_details) = current_details {
+                    payload["details"] = current_details;
+                }
                 let event = Envelope::new(
                     request.worker_generation,
                     request.job_id,
                     request.request_id,
                     "progress",
-                    json!({
-                        "request_id": request.request_id,
-                        "stage": current_stage,
-                        "elapsed_ms": started.elapsed().as_millis() as u64,
-                        "sequence": seq,
-                    }),
+                    payload,
                 );
                 let Ok(bytes) = serde_json::to_vec(&event) else {
                     continue;
@@ -800,6 +861,7 @@ mod tests {
         }
 
         fn cancellation(&self) -> Option<Box<dyn Fn() + Send + Sync>> {
+            self.cancelled.store(false, Ordering::Release);
             let cancelled = Arc::clone(&self.cancelled);
             Some(Box::new(move || cancelled.store(true, Ordering::Release)))
         }
@@ -823,6 +885,13 @@ mod tests {
             if body.get("wait_for_cancel").and_then(Value::as_bool) == Some(true) {
                 for _ in 0..50 {
                     if self.cancelled.load(Ordering::Acquire) {
+                        if body
+                            .get("return_success_after_cancel")
+                            .and_then(Value::as_bool)
+                            == Some(true)
+                        {
+                            return Ok(json!({"result_ref": {"id": body["result_id"], "rows": 1}}));
+                        }
                         return Err("interrupted".into());
                     }
                     thread::sleep(Duration::from_millis(10));
@@ -890,6 +959,7 @@ mod tests {
             "source_export_arrow",
             "compute_validate",
             "inference_tensor_publish",
+            "zarr_cache",
         ] {
             assert!(super::is_feature_009_request(kind), "{kind}");
             assert!(super::is_plain_result_request(kind), "{kind}");
@@ -1343,7 +1413,32 @@ mod tests {
         wait_for_request(8);
 
         writer
-            .write_all(&encode(Envelope::new(1, 0, 10, "shutdown", json!({}))))
+            .write_all(&encode(Envelope::new(
+                1,
+                7,
+                10,
+                "query",
+                json!({
+                    "wait_for_cancel": true,
+                    "return_success_after_cancel": true,
+                    "progress_hz": 0
+                }),
+            )))
+            .unwrap();
+        thread::sleep(Duration::from_millis(50));
+        writer
+            .write_all(&encode(Envelope::new(
+                1,
+                7,
+                11,
+                "interrupt",
+                json!({"target_request_id": 10}),
+            )))
+            .unwrap();
+        wait_for_request(10);
+
+        writer
+            .write_all(&encode(Envelope::new(1, 0, 12, "shutdown", json!({}))))
             .unwrap();
         drop(writer);
 
@@ -1393,5 +1488,56 @@ mod tests {
             parse_fail_kind(&cancelled.body),
             Some(FailKind::Cancelled(CancelLevel::Interrupt))
         );
+
+        let late_success = by_req(10);
+        assert_eq!(late_success.kind, "failed");
+        assert_eq!(
+            parse_fail_kind(&late_success.body),
+            Some(FailKind::Cancelled(CancelLevel::Interrupt))
+        );
+    }
+
+    #[test]
+    fn periodic_progress_frames_keep_zarr_state_until_stage_reset() {
+        let stdout = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let request = Envelope::new(1, 1, 42, "series", json!({}));
+        let (progress, reporter) =
+            super::ProgressEmitter::start(Arc::clone(&stdout), request, "reading", 200);
+        reporter.set_details(
+            "reading",
+            serde_json::json!({"zarr_state": "rate_limited", "retry_after_ms": 25}),
+        );
+        thread::sleep(Duration::from_millis(40));
+        reporter.set_stage("reading");
+        thread::sleep(Duration::from_millis(30));
+        progress.stop();
+
+        let bytes = stdout.lock().unwrap();
+        let mut cursor = Cursor::new(&bytes[..]);
+        let mut saw_periodic_rate_limited = false;
+        let mut saw_reset_after_wait = false;
+        let mut immediate_seen = false;
+        while (cursor.position() as usize) < bytes.len() {
+            let frame = decode_frame(&mut cursor).unwrap();
+            let env: serde_json::Value = serde_json::from_slice(&frame).unwrap();
+            let body = &env["body"];
+            if body.get("details").is_some_and(|details| details.is_null()) {
+                immediate_seen = true;
+            }
+            if body.pointer("/details/zarr_state").and_then(|v| v.as_str())
+                == Some("rate_limited")
+            {
+                if body.get("sequence").and_then(|v| v.as_u64()).unwrap_or(0) > 1 {
+                    saw_periodic_rate_limited = true;
+                }
+            } else if saw_periodic_rate_limited
+                && body.get("details").is_none_or(|details| details.is_null())
+            {
+                saw_reset_after_wait = true;
+            }
+        }
+        assert!(immediate_seen);
+        assert!(saw_periodic_rate_limited);
+        assert!(saw_reset_after_wait);
     }
 }

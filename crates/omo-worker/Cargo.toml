@@ -18,6 +18,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
+zarrs = { version = "=0.23.14", default-features = false, features = ["sharding", "crc32c", "blosc", "zstd"] }
 tempfile.workspace = true
 tokio.workspace = true
 # Phase 2 (009): the tile proxy is confined to this crate. SQLite is compiled from source
@@ -26,6 +27,7 @@ rusqlite = { version = "0.37", features = ["bundled"] }
 ureq = { version = "3.5", default-features = false, features = ["rustls", "gzip"] }
 
 [dev-dependencies]
+omo-engine = { path = "../omo-engine", features = ["test-support"] }
 duckdb.workspace = true
 png = { version = "0.18.1", features = ["zlib-rs"] }
 

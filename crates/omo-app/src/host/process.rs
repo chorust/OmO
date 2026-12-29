@@ -48,9 +48,11 @@ impl WorkerFactory for SubprocessWorkerFactory {
             .ok_or_else(|| "worker stderr was not piped".to_owned())?;
         let (event_tx, events) = mpsc::channel();
         let (stderr_tx, stderr_chunks) = mpsc::channel();
+        let notify = std::sync::Arc::new(tokio::sync::Notify::new());
+        let stdout_notify = std::sync::Arc::clone(&notify);
         let stdout_thread = thread::Builder::new()
             .name("omo-worker-stdout".into())
-            .spawn(move || read_frames(stdout, event_tx))
+            .spawn(move || read_frames(stdout, event_tx, stdout_notify))
             .map_err(|error| format!("start worker stdout reader: {error}"))?;
         let stderr_thread = thread::Builder::new()
             .name("omo-worker-stderr".into())
@@ -62,6 +64,7 @@ impl WorkerFactory for SubprocessWorkerFactory {
             stdin,
             events,
             stderr_chunks,
+            notify,
             _stdout_thread: stdout_thread,
             _stderr_thread: stderr_thread,
             exited: false,
@@ -74,6 +77,7 @@ struct SubprocessWorker {
     stdin: ChildStdin,
     events: mpsc::Receiver<Result<WorkerEvent, String>>,
     stderr_chunks: mpsc::Receiver<Vec<u8>>,
+    notify: std::sync::Arc<tokio::sync::Notify>,
     _stdout_thread: thread::JoinHandle<()>,
     _stderr_thread: thread::JoinHandle<()>,
     exited: bool,
@@ -119,6 +123,10 @@ impl WorkerProcess for SubprocessWorker {
         }
         Ok(())
     }
+
+    fn event_notify(&self) -> Option<std::sync::Arc<tokio::sync::Notify>> {
+        Some(std::sync::Arc::clone(&self.notify))
+    }
 }
 
 impl Drop for SubprocessWorker {
@@ -127,7 +135,11 @@ impl Drop for SubprocessWorker {
     }
 }
 
-fn read_frames<R: Read>(stdout: R, sender: mpsc::Sender<Result<WorkerEvent, String>>) {
+fn read_frames<R: Read>(
+    stdout: R,
+    sender: mpsc::Sender<Result<WorkerEvent, String>>,
+    notify: std::sync::Arc<tokio::sync::Notify>,
+) {
     let mut reader = BufReader::new(stdout);
     loop {
         let bytes = match decode_frame(&mut reader) {
@@ -150,7 +162,9 @@ fn read_frames<R: Read>(stdout: R, sender: mpsc::Sender<Result<WorkerEvent, Stri
                 break;
             }
         }
+        notify.notify_one();
     }
+    notify.notify_one();
 }
 
 fn read_stderr<R: Read>(mut stderr: R, sender: mpsc::Sender<Vec<u8>>) {

@@ -6,6 +6,8 @@ pub mod plan_g;
 pub mod reference;
 pub mod schema;
 
+pub use schema::{ZarrStationSeriesSample, assemble_zarr_station_series};
+
 use std::{fs, path::Path};
 
 use serde::{Deserialize, Serialize};

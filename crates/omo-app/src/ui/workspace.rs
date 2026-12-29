@@ -5,7 +5,7 @@ use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
     rc::Rc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use nsh_base::{
@@ -66,6 +66,82 @@ struct PendingPreview {
     request_id: u64,
     key: PreviewKey,
     sql: String,
+    submitted_at: Instant,
+    is_zarr: bool,
+}
+
+pub fn preview_presentation_elapsed_ms(submitted_at: Instant) -> u64 {
+    submitted_at.elapsed().as_millis().min(86_400_000) as u64
+}
+
+fn presented_timing_event(elapsed_ms: u64, row_count: u64) -> Value {
+    json!({
+        "event": "user_submit_to_presented",
+        "clock": "monotonic_instant",
+        "elapsed_ms": elapsed_ms,
+        "row_count": row_count,
+    })
+}
+
+fn append_presented_timing_log(path: std::ffi::OsString, elapsed_ms: u64, row_count: u64) {
+    use std::io::Write as _;
+
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(file, "{}", presented_timing_event(elapsed_ms, row_count));
+    }
+}
+
+/// Offloads sanitized monotonic user-submit-to-presented timing log persistence to a blocking
+/// worker thread so the NSH UI main thread never performs synchronous file IO.
+fn record_user_submit_to_presented_nonblocking(submitted_at: Instant, row_count: u64) -> u64 {
+    let elapsed_ms = preview_presentation_elapsed_ms(submitted_at);
+    if let Some(path) = std::env::var_os("OMOBENCH_TIMING_LOG") {
+        spawn(async move {
+            let _ = blocking(move || append_presented_timing_log(path, elapsed_ms, row_count)).await;
+        });
+    }
+    elapsed_ms
+}
+
+fn sql_export_blocker(reference: &ResultRef) -> Option<&'static str> {
+    if reference.truncated {
+        Some(
+            "Cannot export a truncated preview as a complete result; narrow the query or run a full series query first.",
+        )
+    } else {
+        None
+    }
+}
+
+fn build_sql_preview_key(
+    current_revision: u64,
+    query: &str,
+    generation: u64,
+    series: &series_panel::SeriesController,
+) -> PreviewKey {
+    let (stations_hash, catalog_version, run_ref, window, max_distance_m) =
+        series.preview_binding();
+    let zarr_selection = series.snapshot_zarr_selection();
+    PreviewKey {
+        doc_id: DOC_ID.into(),
+        revision: current_revision,
+        view_id: "sql-main".into(),
+        query_hash: format!("{:x}", Sha256::digest(query.as_bytes())),
+        stations_hash,
+        catalog_version,
+        run_ref,
+        window: omo_project::preview_key::PreviewWindow {
+            start_h: window[0],
+            end_h: window[1],
+        },
+        max_distance_m,
+        worker_generation: generation,
+    }
+    .with_zarr_selection(zarr_selection.as_ref())
 }
 
 fn with_removed_pending<T, R>(
@@ -132,7 +208,8 @@ fn workspace_content() -> impl IntoElement {
     let bootstrap_report = signal(None::<Value>);
     let pending_previews = Rc::new(RefCell::new(HashMap::<u64, PendingPreview>::new()));
     let cancelled_previews = Rc::new(RefCell::new(HashSet::<u64>::new()));
-    let export_requests = Rc::new(RefCell::new(HashMap::<u64, (PathBuf, String)>::new()));
+    let export_requests =
+        Rc::new(RefCell::new(HashMap::<u64, (PathBuf, String, Option<String>)>::new()));
     let (engine, event_receiver) = runtime::start_from_env();
     let layout = signal(default_layout());
     let dock_ref = component_ref::<DockArea>();
@@ -145,6 +222,12 @@ fn workspace_content() -> impl IntoElement {
         plot_input,
         stale_result,
     );
+    let series_for_table_metadata = series.clone();
+    let zarr_table_metadata = computed(move || {
+        let outcome = series_for_table_metadata.outcome.get()?;
+        let zarr = outcome.body.zarr?;
+        Some((zarr, outcome.body.run.reference_time_utc))
+    });
     let map = map_view::MapController::new(
         engine.clone(),
         series.clone(),
@@ -257,27 +340,20 @@ fn workspace_content() -> impl IntoElement {
             );
             let current_revision = revision.get_untracked();
             let generation = worker_generation.get_untracked();
-            let (stations_hash, catalog_version, run_ref, window, max_distance_m) =
-                series_for_preview.preview_binding();
-            let key = PreviewKey {
-                doc_id: DOC_ID.into(),
-                revision: current_revision,
-                view_id: "sql-main".into(),
-                query_hash: format!("{:x}", Sha256::digest(query.as_bytes())),
-                stations_hash,
-                catalog_version,
-                run_ref,
-                window: omo_project::preview_key::PreviewWindow {
-                    start_h: window[0],
-                    end_h: window[1],
-                },
-                max_distance_m,
-                worker_generation: generation,
-            };
+            let key = build_sql_preview_key(current_revision, &query, generation, &series_for_preview);
+            let is_zarr = series_for_preview
+                .outcome
+                .get_untracked()
+                .is_some_and(|outcome| outcome.body.zarr.is_some())
+                || series_for_preview
+                    .selected_catalog_entry_tracked()
+                    .is_some_and(|entry| entry.zarr_layout.is_some());
             let pending = PendingPreview {
                 request_id,
                 key: key.clone(),
                 sql: query,
+                submitted_at: Instant::now(),
+                is_zarr,
             };
             pending_previews
                 .borrow_mut()
@@ -339,6 +415,8 @@ fn workspace_content() -> impl IntoElement {
         let export_requests = Rc::clone(&export_requests);
         let latest_preview_request = latest_preview_request;
         let current_revision = revision;
+        let current_sql = sql;
+        let current_sort_state = sort_state;
         let current_result = result;
         let current_plot_input = plot_input;
         let stale_result = stale_result;
@@ -351,6 +429,7 @@ fn workspace_content() -> impl IntoElement {
         let dispatch_next = dispatch_next_preview.clone();
         let series = series.clone();
         let map = map.clone();
+        let event_engine = engine.clone();
         spawn(async move {
             loop {
                 loop {
@@ -400,6 +479,43 @@ fn workspace_content() -> impl IntoElement {
                                 }
                                 _ => {}
                             }
+                            let revoke_all_zarr = |request_id: u64, message: &str| {
+                                pending_previews.borrow_mut().remove(&request_id);
+                                let mut ids: Vec<u64> =
+                                    pending_previews.borrow().keys().copied().collect();
+                                for id in preview_queue.with(|queue| queue.revoke()) {
+                                    if !ids.contains(&id) {
+                                        ids.push(id);
+                                    }
+                                }
+                                for id in ids {
+                                    cancelled_previews.borrow_mut().insert(id);
+                                    let _ = event_engine.clone().cancel(JOB_ID, id);
+                                }
+                                pending_previews.borrow_mut().clear();
+                                result.set(None);
+                                plot_input.set(None);
+                                chart_rows.set(Rows::default());
+                                stale_result.set(None);
+                                series.revoke_zarr_data(message);
+                                map.revoke_zarr_access(message);
+                                task_status.set(format!(
+                                    "Zarr authorization changed; removed restricted results and SQL preview state ({message})."
+                                ));
+                            };
+                            let is_zarr_revoked = event.0.kind.as_str() == "failed"
+                                && super::zarr_auth_revoked(&event.0.body);
+                            let had_zarr =
+                                is_zarr_revoked && (map.has_zarr_data() || series.has_zarr_data());
+                            let revoked_message = is_zarr_revoked.then(|| {
+                                event
+                                    .0
+                                    .body
+                                    .get("message")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("worker request failed")
+                                    .to_owned()
+                            });
                             if matches!(
                                 event.0.kind.as_str(),
                                 "result" | "failed" | "progress" | "export_committed"
@@ -408,6 +524,11 @@ fn workspace_content() -> impl IntoElement {
                                 event.0.request_id,
                                 &event.0.body,
                             ) {
+                                if let Some(message) = &revoked_message
+                                    && had_zarr
+                                {
+                                    revoke_all_zarr(event.0.request_id, message);
+                                }
                                 continue;
                             }
                             if matches!(event.0.kind.as_str(), "result" | "failed" | "progress")
@@ -418,6 +539,11 @@ fn workspace_content() -> impl IntoElement {
                                     &event.0.body,
                                 )
                             {
+                                if let Some(message) = &revoked_message
+                                    && had_zarr
+                                {
+                                    revoke_all_zarr(event.0.request_id, message);
+                                }
                                 continue;
                             }
                             match event.0.kind.as_str() {
@@ -441,40 +567,16 @@ fn workspace_content() -> impl IntoElement {
                                             "Worker restarted; displaying the last successful result.".into(),
                                         ));
                                     }
-                                    if previous_generation == 0
-                                        || previous_generation != event.0.worker_generation
+                                    if previous_generation != 0
+                                        && previous_generation != event.0.worker_generation
                                     {
-                                        if let Some(active) = preview_queue
-                                            .with(|queue| queue.running_request(DOC_ID))
-                                        {
-                                            let was_cancelled =
-                                                cancelled_previews.borrow_mut().remove(&active);
-                                            if was_cancelled
-                                                || active != latest_preview_request.get_untracked()
-                                            {
-                                                pending_previews.borrow_mut().remove(&active);
-                                                preview_queue.with(|queue| {
-                                                    queue.complete(
-                                                        active,
-                                                        PreviewOutcome::Failure("worker restarted while the preview was cancelled".into()),
-                                                    )
-                                                });
-                                                dispatch_next();
-                                            } else {
-                                                if let Some(pending) =
-                                                    pending_previews.borrow_mut().get_mut(&active)
-                                                {
-                                                    pending.key.worker_generation =
-                                                        event.0.worker_generation;
-                                                }
-                                                preview_queue.with(|queue| {
-                                                    queue.update_running_generation(
-                                                        DOC_ID,
-                                                        active,
-                                                        event.0.worker_generation,
-                                                    )
-                                                });
-                                            }
+                                        // In-flight previews died with the old worker. Drop queue
+                                        // state instead of re-keying requests onto a new generation.
+                                        let running_ids =
+                                            preview_queue.with(|queue| queue.revoke());
+                                        for id in running_ids {
+                                            cancelled_previews.borrow_mut().insert(id);
+                                            pending_previews.borrow_mut().remove(&id);
                                         }
                                     }
                                     worker_ready.set(true);
@@ -564,6 +666,8 @@ fn workspace_content() -> impl IntoElement {
                                                                             ),
                                                                         reference: plot_ref,
                                                                         worker_sampled: true,
+                                                                        zarr: event.0.body.get("zarr").and_then(|value| serde_json::from_value(value.clone()).ok()),
+                                                                        run_reference_time_utc: event.0.body.get("run").and_then(|run| run.get("reference_time_utc")).and_then(Value::as_str).map(str::to_owned),
                                                                     }
                                                                 });
                                                             let completion =
@@ -575,13 +679,21 @@ fn workspace_content() -> impl IntoElement {
                                                                         ),
                                                                     )
                                                                 });
-                                                            let current = pending.key.revision
-                                                                == current_revision.get_untracked()
+                                                            let current_query = sorted_query(
+                                                                &current_sql.get_untracked(),
+                                                                current_sort_state.get_untracked(),
+                                                            );
+                                                            let current_key = build_sql_preview_key(
+                                                                current_revision.get_untracked(),
+                                                                &current_query,
+                                                                event.0.worker_generation,
+                                                                &series,
+                                                            );
+                                                            let current = pending.key
+                                                                == current_key
                                                                 && request_id
                                                                     == latest_preview_request
                                                                         .get_untracked()
-                                                                && pending.key.worker_generation
-                                                                    == event.0.worker_generation
                                                                 && reference.generation
                                                                     == event.0.worker_generation;
                                                             if completion == Completion::Accepted
@@ -598,15 +710,16 @@ fn workspace_content() -> impl IntoElement {
                                                                         "Preview {request_id} completed with {row_count} rows (truncated to interactive limit)."
                                                                     ));
                                                                 } else {
+                                                                    let elapsed_ms = record_user_submit_to_presented_nonblocking(pending.submitted_at, row_count);
                                                                     task_status.set(format!(
-                                                                        "Preview {request_id} completed with {row_count} rows."
+                                                                        "Preview {request_id} presented {row_count} rows (user-submit-to-full-result-presented {elapsed_ms} ms)."
                                                                     ));
                                                                 }
                                                             } else if completion
                                                                 == Completion::Accepted
                                                             {
                                                                 task_status.set(format!(
-                                                        "Discarded stale preview {request_id}; the SQL revision or worker generation changed."
+                                                        "Discarded stale preview {request_id}; the selection, SQL revision, or worker generation changed."
                                                     ));
                                                             }
                                                         }
@@ -659,9 +772,15 @@ fn workspace_content() -> impl IntoElement {
                                         .get("sequence")
                                         .and_then(Value::as_u64)
                                         .unwrap_or(0);
-                                    task_status.set(format!(
-                                        "Request {request_id} · {stage} (event {sequence})."
-                                    ));
+                                    task_status.set(
+                                        super::zarr_progress_status(&event.0.body).unwrap_or_else(
+                                            || {
+                                                format!(
+                                                    "Request {request_id} · {stage} (event {sequence})."
+                                                )
+                                            },
+                                        ),
+                                    );
                                 }
                                 "failed" => {
                                     let request_id = event.0.request_id;
@@ -688,7 +807,7 @@ fn workspace_content() -> impl IntoElement {
                                         worker_ready.set(false);
                                         worker_state.set("RESTARTING".into());
                                     }
-                                    if let Some((path, _)) =
+                                    if let Some((path, _, _)) =
                                         export_requests.borrow_mut().remove(&request_id)
                                     {
                                         file_status.set(format!(
@@ -696,49 +815,66 @@ fn workspace_content() -> impl IntoElement {
                                             path.display()
                                         ));
                                     }
-                                    with_removed_pending(
-                                        &pending_previews,
-                                        request_id,
-                                        |pending| {
-                                            if let Some(pending) = pending {
-                                                let completion = preview_queue.with(|queue| {
-                                                    queue.complete(
-                                                        request_id,
-                                                        PreviewOutcome::Failure(message.to_owned()),
-                                                    )
-                                                });
-                                                if completion == Completion::RetainedStale {
-                                                    stale_result.set(Some(format!(
-                                                "Preview failed: {message}; displaying the last successful result."
-                                            )));
-                                                }
-                                                if completion != Completion::DiscardedSuperseded
-                                                    && pending.key.revision
-                                                        == current_revision.get_untracked()
-                                                    && request_id
-                                                        == latest_preview_request.get_untracked()
-                                                {
-                                                    if is_cancelled {
-                                                        task_status.set(format!(
-                                                            "Preview {request_id} was cancelled."
-                                                        ));
-                                                    } else {
-                                                        task_status.set(format!(
-                                                            "Preview failed: {message}"
-                                                        ));
+                                    let pending_is_zarr = pending_previews
+                                        .borrow()
+                                        .get(&request_id)
+                                        .is_some_and(|pending| pending.is_zarr);
+                                    if is_zarr_revoked
+                                        && (pending_is_zarr
+                                            || map.has_zarr_data()
+                                            || series.has_zarr_data())
+                                    {
+                                        revoke_all_zarr(request_id, message);
+                                    } else {
+                                        with_removed_pending(
+                                            &pending_previews,
+                                            request_id,
+                                            |pending| {
+                                                if let Some(pending) = pending {
+                                                    let completion =
+                                                        preview_queue.with(|queue| {
+                                                            queue.complete(
+                                                                request_id,
+                                                                PreviewOutcome::Failure(
+                                                                    message.to_owned(),
+                                                                ),
+                                                            )
+                                                        });
+                                                    if completion == Completion::RetainedStale {
+                                                        stale_result.set(Some(format!(
+                                                            "Preview failed: {message}; displaying the last successful result."
+                                                        )));
                                                     }
+                                                    if completion
+                                                        != Completion::DiscardedSuperseded
+                                                        && pending.key.revision
+                                                            == current_revision.get_untracked()
+                                                        && request_id
+                                                            == latest_preview_request
+                                                                .get_untracked()
+                                                    {
+                                                        if is_cancelled {
+                                                            task_status.set(format!(
+                                                                "Preview {request_id} was cancelled."
+                                                            ));
+                                                        } else {
+                                                            task_status.set(format!(
+                                                                "Preview failed: {message}"
+                                                            ));
+                                                        }
+                                                    }
+                                                    dispatch_next();
                                                 }
-                                                dispatch_next();
-                                            }
-                                        },
-                                    );
+                                            },
+                                        );
+                                    }
                                 }
                                 "export_committed" => {
                                     let request_id = event.0.request_id;
                                     let removed = export_requests.borrow_mut().remove(&request_id);
                                     let path = removed
                                         .as_ref()
-                                        .map(|(path, _)| path.clone())
+                                        .map(|(path, _, _)| path.clone())
                                         .or_else(|| {
                                             event
                                                 .0
@@ -747,12 +883,22 @@ fn workspace_content() -> impl IntoElement {
                                                 .and_then(Value::as_str)
                                                 .map(PathBuf::from)
                                         });
+                                    let notice = removed
+                                        .as_ref()
+                                        .and_then(|(_, _, notice)| notice.clone());
                                     if let Some(path) = path {
-                                        if let Some((_, result_id)) = removed {
+                                        if let Some((_, result_id, _)) = removed {
                                             series.mark_export_committed(&result_id, path.clone());
                                         }
-                                        file_status
-                                            .set(format!("Export saved: {}", path.display()));
+                                        if let Some(notice) = notice {
+                                            file_status.set(format!(
+                                                "Export saved locally: {} — {notice}",
+                                                path.display()
+                                            ));
+                                        } else {
+                                            file_status
+                                                .set(format!("Export saved: {}", path.display()));
+                                        }
                                     }
                                 }
                                 _ => {}
@@ -769,7 +915,8 @@ fn workspace_content() -> impl IntoElement {
                         }
                     }
                 }
-                timer(Duration::from_millis(25)).await;
+                // Inner loop drains all ready events per wake; keep wake latency small for interactive views.
+                timer(Duration::from_millis(4)).await;
             }
         });
     }
@@ -839,6 +986,10 @@ fn workspace_content() -> impl IntoElement {
                 );
                 return;
             }
+            if let Some(blocker) = sql_export_blocker(&reference) {
+                file_status.set(blocker.into());
+                return;
+            }
             if !path.is_absolute() {
                 file_status.set("Enter an absolute export path.".into());
                 return;
@@ -880,11 +1031,25 @@ fn workspace_content() -> impl IntoElement {
                 "overwrite_confirmed": overwrite_confirmed,
                 "job_snapshot": job_snapshot
             });
-            export_requests
-                .borrow_mut()
-                .insert(request_id, (path.clone(), reference.id.clone()));
+            let distribution_notice =
+                super::zarr_export_distribution_warning(&series.active_zarr_valid_times());
+            export_requests.borrow_mut().insert(
+                request_id,
+                (
+                    path.clone(),
+                    reference.id.clone(),
+                    distribution_notice.clone(),
+                ),
+            );
             match engine.send_request(JOB_ID, request_id, "export", body) {
-                Ok(()) => file_status.set(format!("Exporting {}…", path.display())),
+                Ok(()) => {
+                    if let Some(notice) = distribution_notice {
+                        file_status
+                            .set(format!("Exporting {}… {notice}", path.display()));
+                    } else {
+                        file_status.set(format!("Exporting {}…", path.display()));
+                    }
+                }
                 Err(error) => {
                     export_requests.borrow_mut().remove(&request_id);
                     file_status.set(format!("Could not send export request: {error}"));
@@ -911,6 +1076,10 @@ fn workspace_content() -> impl IntoElement {
                     "This result belongs to a stopped worker generation and cannot be exported."
                         .into(),
                 );
+                return;
+            }
+            if let Some(blocker) = sql_export_blocker(&reference) {
+                file_status.set(blocker.into());
                 return;
             }
             let submit = submit_export.clone();
@@ -973,6 +1142,11 @@ fn workspace_content() -> impl IntoElement {
     let menu_open_project = project.clone();
     let menu_save = project.clone();
     let menu_save_as = project.clone();
+    // Linux hides the GtkPopoverMenuBar while the title bar is hidden; keep project actions visible in-window.
+    let header_new = project.clone();
+    let header_open_project = project.clone();
+    let header_save = project.clone();
+    let header_save_as = project.clone();
     let menu_run = run_preview.clone();
     let menu_cancel = cancel_task.clone();
     let menu_open = open_station_csv.clone();
@@ -1079,6 +1253,34 @@ fn workspace_content() -> impl IntoElement {
                         .child(text(move || format!("ENGINE {}", worker_state_for_header.get())).app_class("text-[10px] font-semibold tracking-wide text-[#40594d] dark:text-[#bfd0c3]")),
                 )
                 .child({
+                    let on_new = header_new.clone();
+                    button()
+                        .app_class("h-8 rounded-md border border-[#d6d1c5] px-2.5 text-xs font-semibold hover:bg-[#eeece5] dark:border-[#404740] dark:hover:bg-[#252c27]")
+                        .on_press(move || on_new.new_project())
+                        .child(text("New project"))
+                })
+                .child({
+                    let on_open_project = header_open_project.clone();
+                    button()
+                        .app_class("h-8 rounded-md border border-[#d6d1c5] px-2.5 text-xs font-semibold hover:bg-[#eeece5] dark:border-[#404740] dark:hover:bg-[#252c27]")
+                        .on_press(move || on_open_project.open())
+                        .child(text("Open project…"))
+                })
+                .child({
+                    let on_save = header_save.clone();
+                    button()
+                        .app_class("h-8 rounded-md border border-[#d6d1c5] px-2.5 text-xs font-semibold hover:bg-[#eeece5] dark:border-[#404740] dark:hover:bg-[#252c27]")
+                        .on_press(move || on_save.save(None))
+                        .child(text("Save project"))
+                })
+                .child({
+                    let on_save_as = header_save_as.clone();
+                    button()
+                        .app_class("h-8 rounded-md border border-[#d6d1c5] px-2.5 text-xs font-semibold hover:bg-[#eeece5] dark:border-[#404740] dark:hover:bg-[#252c27]")
+                        .on_press(move || on_save_as.save_as(None))
+                        .child(text("Save project as…"))
+                })
+                .child({
                     let open = open_station_csv.clone();
                     button()
                         .app_class("h-8 rounded-md border border-[#d6d1c5] px-3 text-xs font-semibold hover:bg-[#eeece5] dark:border-[#404740] dark:hover:bg-[#252c27]")
@@ -1120,6 +1322,7 @@ fn workspace_content() -> impl IntoElement {
                                 "results" => table_view::panel(
                                     result,
                                     stale_result,
+                                    zarr_table_metadata,
                                     sort_notice.clone(),
                                 ).into_element(),
                                 "chart" => plot_view::panel(chart_rows, result, plot_input).into_element(),
@@ -1132,6 +1335,7 @@ fn workspace_content() -> impl IntoElement {
                                     worker_generation,
                                     bootstrap_report,
                                     manual_export_path,
+                                    series_for_panel.clone(),
                                     cancel_for_panel.clone(),
                                     retry_for_panel.clone(),
                                     export_manual_for_panel.clone(),
@@ -1277,4 +1481,46 @@ fn source_panel(
         })
         .child(text(move || source_status.get())
             .app_class("text-xs leading-5 text-[#6b786f] dark:text-[#a4ada6]"))
+}
+
+#[cfg(test)]
+mod timing_tests {
+    use super::{presented_timing_event, preview_presentation_elapsed_ms};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn reports_monotonic_submit_to_presentation_duration() {
+        let submitted_at = Instant::now() - Duration::from_millis(12);
+        let elapsed = preview_presentation_elapsed_ms(submitted_at);
+        assert!(elapsed >= 12);
+        assert!(elapsed < 1_000);
+        let event = presented_timing_event(elapsed, 360);
+        assert_eq!(event.get("event").and_then(|v| v.as_str()), Some("user_submit_to_presented"));
+        assert_eq!(event.get("clock").and_then(|v| v.as_str()), Some("monotonic_instant"));
+        assert_eq!(event.get("row_count").and_then(|v| v.as_u64()), Some(360));
+        assert_eq!(
+            event.as_object().map(|obj| obj.len()),
+            Some(4),
+            "timing event must stay sanitized to four scalar fields"
+        );
+    }
+
+    #[test]
+    fn blocks_exporting_truncated_preview_as_complete_result() {
+        let mut reference = super::ResultRef {
+            id: "r1".into(),
+            generation: 1,
+            path: std::path::PathBuf::from("/tmp/r1.arrow"),
+            rows: 100_000,
+            schema_hash: "schema".into(),
+            truncated: true,
+            limits: omo_protocol::result_ref::ResultLimits {
+                rows: 100_000,
+                bytes: 64 * 1024 * 1024,
+            },
+        };
+        assert!(super::sql_export_blocker(&reference).is_some());
+        reference.truncated = false;
+        assert!(super::sql_export_blocker(&reference).is_none());
+    }
 }

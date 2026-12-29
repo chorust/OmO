@@ -8,7 +8,13 @@ use std::{cell::RefCell, collections::HashMap, path::PathBuf, rc::Rc};
 
 use nsh_base::{button, input};
 use nsh_core::prelude::*;
-use omo_project::stations::{ColumnMapping, StationSnapshot};
+use omo_project::{
+    doc::{ZarrBatchChoice, ZarrMetricChoice, ZarrProjectSelection},
+    stations::{
+        ColumnMapping, StationRow, StationSnapshot,
+        import::{canonical_bytes, write_canonical},
+    },
+};
 use omo_protocol::{
     map::MapRunSelector,
     messages::parse_fail_kind,
@@ -16,10 +22,12 @@ use omo_protocol::{
     series::{
         CatalogCheckResult, CatalogEntry, ICECHUNK_LAYOUT_KIND, IcechunkCatalogItem,
         IcechunkCatalogListResult, IcechunkVariableItem, IcechunkVariablesListResult, LeadWindow,
-        Readiness, RunSelector, SeriesRequest, SeriesResultBody,
+        Readiness, RunSelector, SeriesRequest, SeriesResultBody, ZarrDiscoverRequest,
+        ZarrDiscoverResult, ZarrSeriesRequest,
     },
 };
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use super::plot_view::PlotInput;
 use crate::host::{
@@ -41,6 +49,27 @@ const SERIES_LIMITS: ResultLimits = ResultLimits {
     bytes: 256 * 1024 * 1024,
 };
 
+/// Structured Zarr portion of [`SeriesInputKey`] (avoids debug-formatted string keys).
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(super) struct ZarrInputKey {
+    pub catalog_version: String,
+    pub selected_metrics: Vec<String>,
+    pub active_metric: Option<String>,
+    pub run_choice: ZarrBatchChoice,
+    pub pinned_run_ref: Option<String>,
+    pub pinned_reference_time_utc: Option<String>,
+}
+
+/// Shared resolved run reference pinned across Series, Map, and frame loads.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct ZarrPinnedRun {
+    pub worker_generation: u64,
+    pub entry_id: String,
+    pub reference_time_utc: String,
+    pub run_ref: Option<omo_protocol::zarr::RunRef>,
+    pub selection: omo_protocol::zarr::ZarrSelection,
+}
+
 /// Structured identity of the inputs behind a computed series result (collision-free).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct SeriesInputKey {
@@ -52,6 +81,26 @@ pub(super) struct SeriesInputKey {
     pub icechunk_init_time: String,
     pub icechunk_snapshot_id: String,
     pub icechunk_statistic: String,
+    pub zarr: ZarrInputKey,
+}
+
+fn can_reuse_narrow_window(
+    accepted: &SeriesInputKey,
+    requested: &SeriesInputKey,
+    available: [u32; 2],
+    target: [u32; 2],
+) -> bool {
+    accepted.stations_sha256 == requested.stations_sha256
+        && accepted.entry_id == requested.entry_id
+        && accepted.max_distance == requested.max_distance
+        && accepted.icechunk_init_time == requested.icechunk_init_time
+        && accepted.icechunk_snapshot_id == requested.icechunk_snapshot_id
+        && accepted.icechunk_statistic == requested.icechunk_statistic
+        && accepted.zarr == requested.zarr
+        && target[0] >= available[0]
+        && target[1] <= available[1]
+        && target[0] <= target[1]
+        && target != available
 }
 
 /// Immutable description of the inputs behind a received series result.
@@ -69,6 +118,11 @@ enum Pending {
     Series {
         result_id: String,
         key: SeriesInputKey,
+    },
+    ZarrDiscover {
+        entry_id: String,
+        revision: u64,
+        append: bool,
     },
     SqlSession,
     StacCatalog,
@@ -93,6 +147,16 @@ pub(super) struct SeriesController {
     pub icechunk_init_time: Signal<String>,
     pub icechunk_snapshot_id: Signal<String>,
     pub icechunk_statistic: Signal<String>,
+    pub zarr_catalog: Signal<Option<ZarrDiscoverResult>>,
+    pub zarr_selected_metrics: Signal<Vec<usize>>,
+    pub zarr_selected_metric_names: Signal<Vec<String>>,
+    pub zarr_active_metric_name: Signal<Option<String>>,
+    pub zarr_run_index: Signal<Option<usize>>,
+    pub zarr_run_choice: Signal<ZarrBatchChoice>,
+    pub zarr_pinned_run: Signal<Option<ZarrPinnedRun>>,
+    pub zarr_next_cursor: Signal<Option<String>>,
+    pub zarr_loading_more: Signal<bool>,
+    zarr_revision: Signal<u64>,
     pub stac_catalog_url: Signal<String>,
     pub stac_collections: Signal<Vec<IcechunkCatalogItem>>,
     pub stac_selected_collection: Signal<String>,
@@ -146,6 +210,16 @@ impl SeriesController {
             icechunk_init_time: signal(String::new()),
             icechunk_snapshot_id: signal(String::new()),
             icechunk_statistic: signal(String::new()),
+            zarr_catalog: signal(None),
+            zarr_selected_metrics: signal(Vec::new()),
+            zarr_selected_metric_names: signal(Vec::new()),
+            zarr_active_metric_name: signal(None),
+            zarr_run_index: signal(None),
+            zarr_run_choice: signal(ZarrBatchChoice::LatestComplete),
+            zarr_pinned_run: signal(None),
+            zarr_next_cursor: signal(None),
+            zarr_loading_more: signal(false),
+            zarr_revision: signal(0),
             stac_catalog_url: signal(DEFAULT_STAC_CATALOG_URL.to_owned()),
             stac_collections: signal(Vec::new()),
             stac_selected_collection: signal(String::new()),
@@ -279,6 +353,10 @@ impl SeriesController {
             self.icechunk_init_time.set(String::new());
         }
         self.selected_entry.set(entry.id.clone());
+        self.invalidate_zarr_selection();
+        if entry.zarr_layout.is_some() {
+            self.discover_zarr();
+        }
     }
 
     pub fn cycle_statistic(&self) {
@@ -339,7 +417,7 @@ impl SeriesController {
             stations_sha256: self
                 .snapshot
                 .get()
-                .map(|snapshot| snapshot.content_sha256)
+                .map(|snapshot| self.selected_snapshot_hash(&snapshot))
                 .unwrap_or_default(),
             entry_id: self.selected_entry.get(),
             window_start: self.window_start.get(),
@@ -348,6 +426,29 @@ impl SeriesController {
             icechunk_init_time: self.icechunk_init_time.get(),
             icechunk_snapshot_id: self.icechunk_snapshot_id.get(),
             icechunk_statistic: self.icechunk_statistic.get(),
+            zarr: {
+                let discover = self.zarr_catalog.get();
+                let catalog_version = discover
+                    .as_ref()
+                    .map(|catalog| catalog.catalog_version.clone())
+                    .unwrap_or_default();
+                let pinned = self.zarr_pinned_run.get();
+                let entry_id = self.selected_entry.get();
+                let generation = self.worker_generation.get();
+                let compatible_pin = pinned
+                    .filter(|pin| pin.worker_generation == generation && pin.entry_id == entry_id);
+                ZarrInputKey {
+                    catalog_version,
+                    selected_metrics: self.zarr_selected_metric_names.get(),
+                    active_metric: self.zarr_active_metric_name.get(),
+                    run_choice: self.zarr_run_choice.get(),
+                    pinned_run_ref: compatible_pin
+                        .as_ref()
+                        .and_then(|pin| pin.run_ref.as_ref().map(|r| r.0.clone())),
+                    pinned_reference_time_utc: compatible_pin
+                        .map(|pin| pin.reference_time_utc),
+                }
+            },
         }
     }
 
@@ -356,6 +457,342 @@ impl SeriesController {
             self.readiness.get_untracked().get(entry_id),
             Some(Readiness::Ready { .. })
         )
+    }
+
+    fn invalidate_zarr_selection(&self) {
+        self.zarr_revision
+            .set(self.zarr_revision.get_untracked().wrapping_add(1));
+        self.zarr_catalog.set(None);
+        self.zarr_selected_metrics.set(Vec::new());
+        self.zarr_selected_metric_names.set(Vec::new());
+        self.zarr_active_metric_name.set(None);
+        self.zarr_run_index.set(None);
+        self.zarr_run_choice.set(ZarrBatchChoice::LatestComplete);
+        self.zarr_pinned_run.set(None);
+        self.zarr_next_cursor.set(None);
+        self.zarr_loading_more.set(false);
+        if let Some(active) = self.active_series.get_untracked() {
+            let _ = self.engine.cancel(JOB_ID, active);
+            self.pending.borrow_mut().remove(&active);
+            self.active_series.set(None);
+        }
+        self.result.set(None);
+        self.plot_input.set(None);
+        self.outcome.set(None);
+        self.stale_result.set(None);
+    }
+
+    pub fn has_zarr_data(&self) -> bool {
+        self.outcome
+            .get_untracked()
+            .is_some_and(|outcome| outcome.body.zarr.is_some())
+            || self.zarr_catalog.get_untracked().is_some()
+            || self.zarr_pinned_run.get_untracked().is_some()
+    }
+
+    /// Clear restricted Zarr data while preserving user metric, run, and window inputs (FR-002).
+    pub fn revoke_zarr_data(&self, message: &str) {
+        if let Some(active) = self.active_series.get_untracked() {
+            let _ = self.engine.cancel(JOB_ID, active);
+            self.pending.borrow_mut().remove(&active);
+            self.active_series.set(None);
+        }
+        self.zarr_revision
+            .set(self.zarr_revision.get_untracked().wrapping_add(1));
+        self.zarr_catalog.set(None);
+        self.zarr_next_cursor.set(None);
+        self.zarr_loading_more.set(false);
+        self.zarr_run_index.set(None);
+        self.zarr_pinned_run.set(None);
+        self.zarr_selected_metrics.set(Vec::new());
+        self.result.set(None);
+        self.plot_input.set(None);
+        self.outcome.set(None);
+        self.stale_result.set(None);
+        self.status.set(format!(
+            "Zarr access unavailable: {message}. Your selections are preserved; sign in with Google CLI/ADC, then refresh Zarr access."
+        ));
+    }
+
+    pub fn record_zarr_pinned_run(
+        &self,
+        worker_generation: u64,
+        entry_id: String,
+        reference_time_utc: String,
+        run_ref: Option<omo_protocol::zarr::RunRef>,
+        selection: omo_protocol::zarr::ZarrSelection,
+    ) {
+        self.zarr_pinned_run.set(Some(ZarrPinnedRun {
+            worker_generation,
+            entry_id,
+            reference_time_utc,
+            run_ref,
+            selection,
+        }));
+    }
+
+    pub fn resolve_shared_zarr_run(
+        &self,
+        entry_id: &str,
+        selection: &omo_protocol::zarr::ZarrSelection,
+    ) -> (RunSelector, Option<omo_protocol::zarr::RunRef>) {
+        let generation = self.worker_generation.get_untracked();
+        let pinned = self
+            .zarr_pinned_run
+            .get_untracked()
+            .filter(|pin| pin.worker_generation == generation && pin.entry_id == entry_id);
+        match self.zarr_run_choice.get_untracked() {
+            ZarrBatchChoice::Explicit(reference_time_utc) => {
+                let run_ref = pinned
+                    .filter(|pin| {
+                        pin.reference_time_utc == reference_time_utc
+                            && pin.selection.covers(selection)
+                    })
+                    .and_then(|pin| pin.run_ref)
+                    .or_else(|| {
+                        let catalog = self.zarr_catalog.get_untracked()?;
+                        let candidate = catalog
+                            .runs
+                            .iter()
+                            .find(|run| run.run.reference_time_utc == reference_time_utc)?;
+                        candidate.run_ref.clone()
+                    });
+                (RunSelector::Explicit { reference_time_utc }, run_ref)
+            }
+            ZarrBatchChoice::LatestComplete => {
+                if let Some(pin) = pinned {
+                    let run_ref = (pin.selection == *selection).then_some(pin.run_ref).flatten();
+                    (
+                        RunSelector::Explicit {
+                            reference_time_utc: pin.reference_time_utc,
+                        },
+                        run_ref,
+                    )
+                } else {
+                    (RunSelector::latest_complete(), None)
+                }
+            }
+        }
+    }
+
+    pub fn snapshot_zarr_selection(&self) -> Option<ZarrProjectSelection> {
+        let entry = self.selected_catalog_entry()?;
+        let layout = entry.zarr_layout.as_ref()?;
+        let names = self.zarr_selected_metric_names.get_untracked();
+        let discovery = self.zarr_catalog.get_untracked();
+        let mut metrics = Vec::new();
+        for name in &names {
+            let choice = discovery
+                .as_ref()
+                .and_then(|cat| cat.metrics.iter().find(|m| m.array_name == *name))
+                .map(ZarrMetricChoice::from_metric)
+                .or_else(|| ZarrMetricChoice::parse_array_name(name));
+            if let Some(choice) = choice
+                && !metrics.contains(&choice)
+            {
+                metrics.push(choice);
+            }
+        }
+        if metrics.is_empty() {
+            return None;
+        }
+        let active_array = self
+            .zarr_active_metric_name
+            .get_untracked()
+            .filter(|name| metrics.iter().any(|m| m.array_name() == *name))
+            .or_else(|| metrics.first().map(ZarrMetricChoice::array_name));
+        let selection = ZarrProjectSelection {
+            group: layout.group,
+            run: self.zarr_run_choice.get_untracked(),
+            metrics,
+            active_array,
+        };
+        selection.validate().ok()?;
+        Some(selection)
+    }
+
+    pub fn restore_zarr_selection(&self, selection: Option<ZarrProjectSelection>) {
+        self.zarr_pinned_run.set(None);
+        self.zarr_catalog.set(None);
+        self.zarr_next_cursor.set(None);
+        self.zarr_loading_more.set(false);
+        self.zarr_run_index.set(None);
+        self.zarr_selected_metrics.set(Vec::new());
+        let Some(selection) = selection else {
+            self.zarr_selected_metric_names.set(Vec::new());
+            self.zarr_active_metric_name.set(None);
+            self.zarr_run_choice.set(ZarrBatchChoice::LatestComplete);
+            return;
+        };
+        let names: Vec<String> = selection
+            .metrics
+            .iter()
+            .map(ZarrMetricChoice::array_name)
+            .collect();
+        let active = selection
+            .active_array
+            .filter(|name| names.contains(name))
+            .or_else(|| names.first().cloned());
+        self.zarr_selected_metric_names.set(names);
+        self.zarr_active_metric_name.set(active);
+        self.zarr_run_choice.set(selection.run);
+        if let Some(entry) = self.selected_catalog_entry()
+            && let Some(layout) = &entry.zarr_layout
+        {
+            if layout.group != selection.group {
+                self.status.set(format!(
+                    "Saved Zarr group `{}` conflicts with catalog entry `{}` (`{}`); please reselect.",
+                    selection.group.as_str(),
+                    entry.id,
+                    layout.group.as_str()
+                ));
+                return;
+            }
+            if self.worker_ready.get_untracked() {
+                self.discover_zarr();
+            }
+        }
+    }
+
+    pub fn discover_zarr(&self) {
+        self.discover_zarr_page(None);
+    }
+
+    pub fn load_more_zarr_runs(&self) {
+        let Some(cursor) = self.zarr_next_cursor.get_untracked() else {
+            return;
+        };
+        if self.zarr_loading_more.get_untracked() {
+            return;
+        }
+        self.discover_zarr_page(Some(cursor));
+    }
+
+    fn discover_zarr_page(&self, cursor: Option<String>) {
+        let Some(entry) = self.selected_catalog_entry() else {
+            return;
+        };
+        if entry.zarr_layout.is_none() || !self.worker_ready.get_untracked() {
+            return;
+        }
+        let append = cursor.is_some();
+        let revision = if append {
+            self.zarr_revision.get_untracked()
+        } else {
+            let next = self.zarr_revision.get_untracked().wrapping_add(1);
+            self.zarr_revision.set(next);
+            next
+        };
+        let request_id = self.next_request_id();
+        let request = ZarrDiscoverRequest {
+            entry_id: entry.id.clone(),
+            run: None,
+            window: None,
+            metrics: None,
+            cursor,
+        };
+        self.pending.borrow_mut().insert(
+            request_id,
+            Pending::ZarrDiscover {
+                entry_id: entry.id,
+                revision,
+                append,
+            },
+        );
+        if append {
+            self.zarr_loading_more.set(true);
+        }
+        if let Err(error) =
+            self.engine
+                .send_request(JOB_ID, request_id, "zarr_discover", json!(request))
+        {
+            self.pending.borrow_mut().remove(&request_id);
+            if append {
+                self.zarr_loading_more.set(false);
+            }
+            self.status
+                .set(format!("Zarr discovery failed to submit: {error}"));
+        } else {
+            self.status.set(if append {
+                "Loading more Zarr runs…".into()
+            } else {
+                "Checking Zarr access and available groups…".into()
+            });
+        }
+    }
+
+    pub fn refresh_latest_zarr_run(&self) {
+        self.zarr_run_choice.set(ZarrBatchChoice::LatestComplete);
+        self.zarr_run_index.set(None);
+        self.zarr_pinned_run.set(None);
+        self.invalidate_active_series();
+        self.discover_zarr();
+    }
+
+    pub fn toggle_zarr_metric(&self, index: usize) {
+        let Some(discovery) = self.zarr_catalog.get_untracked() else {
+            return;
+        };
+        let Some(metric) = discovery.metrics.get(index) else {
+            return;
+        };
+        let mut selected = self.zarr_selected_metrics.get_untracked();
+        let mut names = self.zarr_selected_metric_names.get_untracked();
+        if selected.contains(&index) {
+            selected.retain(|value| *value != index);
+            names.retain(|value| value != &metric.array_name);
+        } else {
+            selected.push(index);
+            if !names.contains(&metric.array_name) {
+                names.push(metric.array_name.clone());
+            }
+        }
+        let active = self
+            .zarr_active_metric_name
+            .get_untracked()
+            .filter(|name| names.contains(name))
+            .or_else(|| names.first().cloned());
+        self.zarr_selected_metrics.set(selected);
+        self.zarr_selected_metric_names.set(names);
+        self.zarr_active_metric_name.set(active);
+        self.invalidate_active_series();
+    }
+
+    pub fn cycle_zarr_run(&self) {
+        let Some(catalog) = self.zarr_catalog.get_untracked() else {
+            return;
+        };
+        let count = catalog.runs.len();
+        if count == 0 {
+            return;
+        }
+        let next = self
+            .zarr_run_index
+            .get_untracked()
+            .map_or(Some(0), |index| {
+                if index + 1 >= count {
+                    None
+                } else {
+                    Some(index + 1)
+                }
+            });
+        self.zarr_run_index.set(next);
+        self.zarr_pinned_run.set(None);
+        self.zarr_run_choice.set(
+            next.and_then(|index| catalog.runs.get(index))
+                .map(|candidate| ZarrBatchChoice::Explicit(candidate.run.reference_time_utc.clone()))
+                .unwrap_or(ZarrBatchChoice::LatestComplete),
+        );
+        self.invalidate_active_series();
+    }
+
+
+    fn invalidate_active_series(&self) {
+        if let Some(active) = self.active_series.get_untracked() {
+            let _ = self.engine.cancel(JOB_ID, active);
+            self.pending.borrow_mut().remove(&active);
+            self.active_series.set(None);
+        }
     }
 
     // ---- catalog readiness -------------------------------------------------------------
@@ -387,6 +824,10 @@ impl SeriesController {
         }
         self.readiness.set(HashMap::new());
         for entry in entries {
+            // Google Zarr access checks are strictly on-demand (contracts/workbench.md).
+            if entry.zarr_layout.is_some() {
+                continue;
+            }
             self.check_entry(entry);
         }
     }
@@ -394,7 +835,15 @@ impl SeriesController {
     pub fn on_worker_ready(&self) {
         self.pending.borrow_mut().clear();
         self.active_series.set(None);
+        self.zarr_pinned_run.set(None);
         self.check_all();
+        if self
+            .selected_catalog_entry()
+            .is_some_and(|entry| entry.zarr_layout.is_some())
+            && self.zarr_catalog.get_untracked().is_none()
+        {
+            self.discover_zarr();
+        }
         self.sync_sql_session();
     }
 
@@ -709,24 +1158,8 @@ impl SeriesController {
             self.status.set("Select a catalog entry first.".into());
             return;
         };
+        let is_zarr = entry.zarr_layout.is_some();
         let is_icechunk = entry.layout.kind == ICECHUNK_LAYOUT_KIND;
-        let run = if is_icechunk {
-            match parse_icechunk_run_selector(&self.icechunk_init_time.get_untracked()) {
-                Ok(run) => run,
-                Err(message) => {
-                    self.status.set(message);
-                    return;
-                }
-            }
-        } else {
-            RunSelector::latest_complete()
-        };
-        let explicit_icechunk = is_icechunk && matches!(run, RunSelector::Explicit { .. });
-        if !explicit_icechunk && !self.is_ready(&entry.id) {
-            self.status
-                .set("The selected catalog entry is not ready; refresh readiness.".into());
-            return;
-        }
         let window = match self.parsed_window() {
             Ok(window) => window,
             Err(message) => {
@@ -734,6 +1167,76 @@ impl SeriesController {
                 return;
             }
         };
+        let (zarr_request, run, explicit_zarr_run) = if is_zarr {
+            let Some(discovery) = self.zarr_catalog.get_untracked() else {
+                self.status
+                    .set("Check Zarr access before submitting.".into());
+                return;
+            };
+            let selected = self.zarr_selected_metrics.get_untracked();
+            if selected.is_empty() {
+                self.status.set("Select at least one Zarr metric.".into());
+                return;
+            }
+            let metrics = selected
+                .into_iter()
+                .filter_map(|index| discovery.metrics.get(index).cloned())
+                .collect::<Vec<_>>();
+            if metrics.is_empty() {
+                self.status
+                    .set("Selected Zarr metrics are unavailable; reselect metrics.".into());
+                return;
+            }
+            let explicit_candidate = match self.zarr_run_choice.get_untracked() {
+                ZarrBatchChoice::Explicit(reference_time_utc) => discovery
+                    .runs
+                    .iter()
+                    .find(|run| run.run.reference_time_utc == reference_time_utc)
+                    .cloned(),
+                ZarrBatchChoice::LatestComplete => None,
+            };
+            if let Some(candidate) = &explicit_candidate
+                && window.end_h > candidate.run.horizon_h
+            {
+                self.status.set(format!(
+                    "Selected run ends at {} h; shorten the end-hour window to {} h or less.",
+                    candidate.run.horizon_h, candidate.run.horizon_h
+                ));
+                return;
+            }
+            let selection = omo_protocol::zarr::ZarrSelection {
+                group: discovery.group,
+                metrics: metrics.clone(),
+                window: omo_protocol::zarr::ZarrLeadWindow {
+                    start_h: window.start_h,
+                    end_h: window.end_h,
+                },
+            };
+            let (run, run_ref) = self.resolve_shared_zarr_run(&entry.id, &selection);
+            (
+                Some(ZarrSeriesRequest { metrics, run_ref }),
+                run,
+                explicit_candidate,
+            )
+        } else if is_icechunk {
+            match parse_icechunk_run_selector(&self.icechunk_init_time.get_untracked()) {
+                Ok(run) => (None, run, None),
+                Err(message) => {
+                    self.status.set(message);
+                    return;
+                }
+            }
+        } else {
+            (None, RunSelector::latest_complete(), None)
+        };
+        let _ = explicit_zarr_run;
+        let explicit_icechunk =
+            (is_icechunk || is_zarr) && matches!(run, RunSelector::Explicit { .. });
+        if !is_zarr && !explicit_icechunk && !self.is_ready(&entry.id) {
+            self.status
+                .set("The selected catalog entry is not ready; refresh readiness.".into());
+            return;
+        }
         let max_distance_m = match self.parsed_max_distance() {
             Ok(value) => value,
             Err(message) => {
@@ -741,9 +1244,25 @@ impl SeriesController {
                 return;
             }
         };
+        if let Some(outcome) = self.outcome.get_untracked()
+            && can_reuse_narrow_window(
+                &outcome.key,
+                &self.current_key(),
+                outcome.body.effective_window.effective,
+                [window.start_h, window.end_h],
+            )
+        {
+            self.view_start.set(window.start_h.to_string());
+            self.view_end.set(window.end_h.to_string());
+            self.view_note.set("Reusing the accepted result for the narrower window; no new source read was submitted.".into());
+            self.status
+                .set("Reused the accepted result for the narrower window.".into());
+            return;
+        }
         if let Some(active) = self.active_series.get_untracked() {
             let _ = self.engine.cancel(JOB_ID, active);
             self.pending.borrow_mut().remove(&active);
+            self.active_series.set(None);
         }
         let request_id = self.next_request_id();
         let result_id = format!("series-{request_id}");
@@ -753,9 +1272,10 @@ impl SeriesController {
             .get_untracked()
             .map(|catalog| catalog.version)
             .unwrap_or_default();
+        let selected_ids = self.selected_ids();
         let request = SeriesRequest {
             stations_ref: path.to_string_lossy().into_owned(),
-            stations_sha256: snapshot.content_sha256.clone(),
+            stations_sha256: self.selected_snapshot_hash(&snapshot),
             catalog_entry: entry,
             catalog_version,
             run,
@@ -763,6 +1283,7 @@ impl SeriesController {
             max_distance_m,
             result_id: result_id.clone(),
             limits: SERIES_LIMITS,
+            zarr: zarr_request,
         };
         let body = match serde_json::to_value(&request) {
             Ok(body) => body,
@@ -775,16 +1296,68 @@ impl SeriesController {
         self.pending
             .borrow_mut()
             .insert(request_id, Pending::Series { result_id, key });
-        match self.engine.send_request(JOB_ID, request_id, "series", body) {
-            Ok(()) => {
-                self.active_series.set(Some(request_id));
-                self.status.set("Series request submitted…".into());
-            }
-            Err(error) => {
+        let active = self.active_series;
+        let pending = Rc::clone(&self.pending);
+        let engine = self.engine.clone();
+        let status = self.status;
+        let app_data = project_io::app_data_dir();
+        let filtered = match self.filtered_snapshot(&snapshot) {
+            Ok(filtered) => filtered,
+            Err(message) => {
                 self.pending.borrow_mut().remove(&request_id);
-                self.status.set(format!("Could not submit series: {error}"));
+                self.status.set(message);
+                return;
             }
-        }
+        };
+        let needs_filtered_file = !selected_ids.is_empty();
+        let stations_ref = path.to_string_lossy().into_owned();
+        self.active_series.set(Some(request_id));
+        self.status.set("Preparing station batch…".into());
+        spawn(async move {
+            let stations_ref = if needs_filtered_file {
+                match blocking(move || {
+                    let path = write_canonical(&filtered, &app_data.join("stations"))
+                        .map_err(|error| error.to_string())?;
+                    Ok::<_, String>((path.to_string_lossy().into_owned(), filtered.content_sha256))
+                })
+                .await
+                {
+                    Ok(Ok((path, _))) => path,
+                    Ok(Err(error)) => {
+                        pending.borrow_mut().remove(&request_id);
+                        if active.get_untracked() == Some(request_id) {
+                            active.set(None);
+                            status.set(format!(
+                                "Could not write filtered station snapshot: {error}"
+                            ));
+                        }
+                        return;
+                    }
+                    Err(error) => {
+                        pending.borrow_mut().remove(&request_id);
+                        if active.get_untracked() == Some(request_id) {
+                            active.set(None);
+                            status.set(format!("Station snapshot task failed: {error}"));
+                        }
+                        return;
+                    }
+                }
+            } else {
+                stations_ref
+            };
+            if active.get_untracked() != Some(request_id) {
+                return;
+            }
+            let mut body = body;
+            body["stations_ref"] = json!(stations_ref);
+            if let Err(error) = engine.send_request(JOB_ID, request_id, "series", body) {
+                pending.borrow_mut().remove(&request_id);
+                active.set(None);
+                status.set(format!("Could not submit series: {error}"));
+            } else {
+                status.set("Series batch submitted…".into());
+            }
+        });
     }
 
     pub fn has_active_series(&self) -> bool {
@@ -793,12 +1366,17 @@ impl SeriesController {
 
     pub fn cancel_series(&self) {
         match self.active_series.get_untracked() {
-            Some(request_id) => match self.engine.cancel(JOB_ID, request_id) {
-                Ok(()) => self
-                    .status
-                    .set(format!("Cancellation requested for series {request_id}.")),
-                Err(error) => self.status.set(format!("Could not cancel series: {error}")),
-            },
+            Some(request_id) => {
+                let result = self.engine.cancel(JOB_ID, request_id);
+                self.pending.borrow_mut().remove(&request_id);
+                self.active_series.set(None);
+                match result {
+                    Ok(()) => self
+                        .status
+                        .set(format!("Cancellation requested for series {request_id}.")),
+                    Err(error) => self.status.set(format!("Could not cancel series: {error}")),
+                }
+            }
             None => self.status.set("No series request is active.".into()),
         }
     }
@@ -811,19 +1389,16 @@ impl SeriesController {
             return;
         };
         let generation = self.worker_generation.get_untracked();
-        let parquet = self
-            .outcome
-            .get_untracked()
-            .filter(|_| {
-                self.result
-                    .get_untracked()
-                    .is_some_and(|reference| reference.generation == generation)
-            })
-            .map(|outcome| outcome.body.parquet_path);
+        let accepted_result = self.outcome.get_untracked().filter(|_| {
+            self.result
+                .get_untracked()
+                .is_some_and(|reference| reference.generation == generation)
+        });
         let request_id = self.next_request_id();
         let mut body = json!({ "stations_ref": path.to_string_lossy() });
-        if let Some(parquet) = parquet {
-            body["series_parquet"] = json!(parquet);
+        if let Some(outcome) = accepted_result {
+            body["result_id"] = json!(outcome.result_id);
+            body["generation"] = json!(generation);
         }
         self.pending
             .borrow_mut()
@@ -851,6 +1426,60 @@ impl SeriesController {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    fn selected_snapshot_hash(&self, snapshot: &StationSnapshot) -> String {
+        let ids = self.selected_ids();
+        if ids.is_empty() {
+            return snapshot.content_sha256.clone();
+        }
+        let selected = ids.iter().collect::<std::collections::HashSet<_>>();
+        let rows = snapshot
+            .rows
+            .iter()
+            .filter(|row| selected.contains(&row.station_id))
+            .cloned()
+            .collect::<Vec<_>>();
+        let bytes = canonical_bytes(&rows);
+        format!("{:x}", Sha256::digest(bytes))
+    }
+
+    fn filtered_snapshot(&self, snapshot: &StationSnapshot) -> Result<StationSnapshot, String> {
+        let ids = self.selected_ids();
+        if ids.is_empty() {
+            return Ok(snapshot.clone());
+        }
+        let rows = Self::filter_station_rows(snapshot, &ids)?;
+        let content_sha256 = format!("{:x}", Sha256::digest(canonical_bytes(&rows)));
+        Ok(StationSnapshot {
+            rows,
+            content_sha256,
+            source: snapshot.source.clone(),
+            mapping: snapshot.mapping.clone(),
+        })
+    }
+
+    fn filter_station_rows(
+        snapshot: &StationSnapshot,
+        ids: &[String],
+    ) -> Result<Vec<StationRow>, String> {
+        let known = snapshot
+            .rows
+            .iter()
+            .map(|row| row.station_id.as_str())
+            .collect::<std::collections::HashSet<_>>();
+        if let Some(missing) = ids.iter().find(|id| !known.contains(id.as_str())) {
+            return Err(format!(
+                "Selected station `{missing}` is not in the confirmed snapshot."
+            ));
+        }
+        let selected = ids.iter().collect::<std::collections::HashSet<_>>();
+        Ok(snapshot
+            .rows
+            .iter()
+            .filter(|row| selected.contains(&row.station_id))
+            .cloned()
+            .collect())
     }
 
     /// Ids selected through the list or typed into the filter.
@@ -992,6 +1621,40 @@ impl SeriesController {
         )
     }
 
+    /// Valid timestamps covered by the currently received Zarr series result (empty for non-Zarr).
+    pub fn active_zarr_valid_times(&self) -> Vec<String> {
+        let Some(outcome) = self.outcome.get_untracked() else {
+            return Vec::new();
+        };
+        if outcome.body.zarr.is_none() {
+            return Vec::new();
+        }
+        let ref_secs = omo_protocol::utc::parse_utc_rfc3339(&outcome.body.run.reference_time_utc);
+        let [start_h, end_h] = outcome.body.effective_window.effective;
+        let filtered: Vec<String> = outcome
+            .body
+            .run
+            .valid_times
+            .iter()
+            .filter(|vt| {
+                let Some(base) = ref_secs else {
+                    return true;
+                };
+                let Some(ts) = omo_protocol::utc::parse_utc_rfc3339(vt) else {
+                    return true;
+                };
+                let diff_h = ts.saturating_sub(base) / 3600;
+                diff_h >= i64::from(start_h) && diff_h <= i64::from(end_h)
+            })
+            .cloned()
+            .collect();
+        if filtered.is_empty() {
+            outcome.body.run.valid_times
+        } else {
+            filtered
+        }
+    }
+
     /// `m1_sidecar` for an export job snapshot (contracts/export-sidecar-v2.md).
     pub fn m1_sidecar(
         &self,
@@ -1030,7 +1693,9 @@ impl SeriesController {
                     return false;
                 }
                 if let Some(stage) = body.get("stage").and_then(Value::as_str) {
-                    self.status.set(format!("Series {stage}…"));
+                    let status = super::zarr_progress_status(body)
+                        .unwrap_or_else(|| format!("Series {stage}…"));
+                    self.status.set(status);
                 }
                 true
             }
@@ -1084,6 +1749,135 @@ impl SeriesController {
                                 .set(format!("Invalid STAC variable reply: {error}")),
                         }
                     }
+                    Pending::ZarrDiscover {
+                        entry_id,
+                        revision,
+                        append,
+                    } => {
+                        if append {
+                            self.zarr_loading_more.set(false);
+                        }
+                        if revision != self.zarr_revision.get_untracked()
+                            || entry_id != self.selected_entry.get_untracked()
+                        {
+                            return true;
+                        }
+                        match serde_json::from_value::<ZarrDiscoverResult>(body.clone()) {
+                            Ok(mut discovery) => {
+                                let merged = if append {
+                                    if let Some(mut existing) = self.zarr_catalog.get_untracked() {
+                                        for candidate in discovery.runs {
+                                            if !existing.runs.iter().any(|r| {
+                                                r.run.reference_time_utc
+                                                    == candidate.run.reference_time_utc
+                                            }) {
+                                                existing.runs.push(candidate);
+                                            }
+                                        }
+                                        existing.next_cursor = discovery.next_cursor.clone();
+                                        existing
+                                    } else {
+                                        discovery
+                                    }
+                                } else {
+                                    discovery.runs.dedup_by(|a, b| {
+                                        a.run.reference_time_utc == b.run.reference_time_utc
+                                    });
+                                    discovery
+                                };
+                                let metrics_len = merged.metrics.len();
+                                let runs_len = merged.runs.len();
+                                let has_more = merged.next_cursor.is_some();
+                                let saved_names = self.zarr_selected_metric_names.get_untracked();
+                                let (restored_indices, restored_names, missing_metrics) =
+                                    if saved_names.is_empty() {
+                                        let indices: Vec<usize> = (0..metrics_len).take(1).collect();
+                                        let names = indices
+                                            .iter()
+                                            .filter_map(|i| merged.metrics.get(*i))
+                                            .map(|m| m.array_name.clone())
+                                            .collect();
+                                        (indices, names, Vec::new())
+                                    } else {
+                                        let mut indices = Vec::new();
+                                        let mut missing = Vec::new();
+                                        for name in &saved_names {
+                                            if let Some(index) = merged
+                                                .metrics
+                                                .iter()
+                                                .position(|m| m.array_name == *name)
+                                            {
+                                                if !indices.contains(&index) {
+                                                    indices.push(index);
+                                                }
+                                            } else {
+                                                missing.push(name.clone());
+                                            }
+                                        }
+                                        (indices, saved_names, missing)
+                                    };
+                                let active_name = self
+                                    .zarr_active_metric_name
+                                    .get_untracked()
+                                    .filter(|name| restored_names.contains(name))
+                                    .or_else(|| restored_names.first().cloned());
+                                let run_choice = self.zarr_run_choice.get_untracked();
+                                let (restored_run_index, run_note) = match &run_choice {
+                                    ZarrBatchChoice::LatestComplete => {
+                                        (None, "latest-complete is selected.".to_owned())
+                                    }
+                                    ZarrBatchChoice::Explicit(utc) => {
+                                        match merged
+                                            .runs
+                                            .iter()
+                                            .position(|r| r.run.reference_time_utc == *utc)
+                                        {
+                                            Some(idx) => {
+                                                (Some(idx), format!("explicit run {utc} selected."))
+                                            }
+                                            None if has_more => (
+                                                None,
+                                                format!(
+                                                    "explicit run {utc} not on loaded pages ({runs_len} loaded); load more runs to inspect."
+                                                ),
+                                            ),
+                                            None => (
+                                                None,
+                                                format!(
+                                                    "explicit run {utc} is unavailable; choose another run."
+                                                ),
+                                            ),
+                                        }
+                                    }
+                                };
+                                self.zarr_next_cursor.set(merged.next_cursor.clone());
+                                self.zarr_catalog.set(Some(merged));
+                                self.zarr_selected_metrics.set(restored_indices);
+                                self.zarr_selected_metric_names.set(restored_names);
+                                self.zarr_active_metric_name.set(active_name);
+                                self.zarr_run_index.set(restored_run_index);
+                                let missing_note = if missing_metrics.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!(
+                                        " Missing saved metric(s): {}.",
+                                        missing_metrics.join(", ")
+                                    )
+                                };
+                                self.status.set(format!(
+                                    "Zarr ready: {metrics_len} metric(s), {runs_len} run(s) loaded; {run_note}{missing_note}"
+                                ));
+                            }
+                            Err(error) => {
+                                if !append {
+                                    self.zarr_catalog.set(None);
+                                    self.zarr_next_cursor.set(None);
+                                }
+                                self.status
+                                    .set(format!("Invalid Zarr discovery reply: {error}"));
+                            }
+                        }
+                    }
                     Pending::Series { result_id, key } => {
                         self.active_series.set(None);
                         self.accept_series(body, generation, result_id, key);
@@ -1128,17 +1922,59 @@ impl SeriesController {
                             "STAC variables for {collection_id} failed: {message} ({detail})"
                         ));
                     }
-                    Pending::Series { .. } => {
-                        self.active_series.set(None);
-                        if self.result.get_untracked().is_some()
-                            || self.outcome.get_untracked().is_some()
-                        {
-                            self.stale_result.set(Some(format!(
-                                "Series failed ({message}); displaying the last successful result."
-                            )));
+                    Pending::ZarrDiscover {
+                        entry_id,
+                        revision,
+                        append,
+                    } => {
+                        if append {
+                            self.zarr_loading_more.set(false);
                         }
-                        self.status
-                            .set(format!("Series failed: {message} ({detail})"));
+                        if revision == self.zarr_revision.get_untracked()
+                            && entry_id == self.selected_entry.get_untracked()
+                        {
+                            if super::zarr_auth_revoked(body) {
+                                self.revoke_zarr_data(&format!("{message} ({detail})"));
+                            } else {
+                                if !append {
+                                    self.zarr_catalog.set(None);
+                                    self.zarr_next_cursor.set(None);
+                                }
+                                self.status.set(format!(
+                                    "Zarr access unavailable: {message} ({detail})."
+                                ));
+                            }
+                        }
+                    }
+                    Pending::Series { key, .. } => {
+                        self.active_series.set(None);
+                        if super::zarr_auth_revoked(body) {
+                            let is_zarr = self
+                                .all_entries()
+                                .iter()
+                                .find(|entry| entry.id == key.entry_id)
+                                .is_some_and(|entry| entry.zarr_layout.is_some());
+                            if is_zarr {
+                                self.revoke_zarr_data(&format!("{message} ({detail})"));
+                            } else {
+                                self.result.set(None);
+                                self.plot_input.set(None);
+                                self.outcome.set(None);
+                                self.stale_result.set(None);
+                                self.status
+                                    .set(format!("Series failed: {message} ({detail})"));
+                            }
+                        } else {
+                            if self.result.get_untracked().is_some()
+                                || self.outcome.get_untracked().is_some()
+                            {
+                                self.stale_result.set(Some(format!(
+                                    "Series failed ({message}); displaying the last successful result."
+                                )));
+                            }
+                            self.status
+                                .set(format!("Series failed: {message} ({detail})"));
+                        }
                     }
                 }
                 true
@@ -1147,13 +1983,7 @@ impl SeriesController {
         }
     }
 
-    fn accept_series(
-        &self,
-        body: &Value,
-        generation: u64,
-        result_id: String,
-        key: SeriesInputKey,
-    ) {
+    fn accept_series(&self, body: &Value, generation: u64, result_id: String, key: SeriesInputKey) {
         let parsed: SeriesResultBody = match serde_json::from_value(body.clone()) {
             Ok(parsed) => parsed,
             Err(error) => {
@@ -1182,10 +2012,13 @@ impl SeriesController {
             .clone()
             .and_then(|value| serde_json::from_value::<ResultRef>(value).ok())
             .filter(|plot| plot.generation == generation)
+            .or_else(|| parsed.zarr.as_ref().map(|_| reference.clone()))
             .map(|plot| PlotInput {
                 source_rows: reference.rows,
                 reference: plot,
                 worker_sampled: true,
+                zarr: parsed.zarr.clone(),
+                run_reference_time_utc: Some(parsed.run.reference_time_utc.clone()),
             });
         let entry_id = self.selected_entry.get_untracked();
         let this = self.clone();
@@ -1216,6 +2049,25 @@ impl SeriesController {
             this.plot_input.set(plot);
             this.stale_result.set(None);
             let effective = parsed.effective_window.effective;
+            if let Some(zarr) = &parsed.zarr
+                && let Some(first_metric) = zarr.metrics.first()
+            {
+                let selection = omo_protocol::zarr::ZarrSelection {
+                    group: first_metric.group,
+                    metrics: zarr.metrics.clone(),
+                    window: omo_protocol::zarr::ZarrLeadWindow {
+                        start_h: effective[0],
+                        end_h: effective[1],
+                    },
+                };
+                this.record_zarr_pinned_run(
+                    generation,
+                    entry_id.clone(),
+                    parsed.run.reference_time_utc.clone(),
+                    zarr.run_ref.clone(),
+                    selection,
+                );
+            }
             this.view_start.set(effective[0].to_string());
             this.view_end.set(effective[1].to_string());
             this.view_note.set(String::new());
@@ -1255,6 +2107,105 @@ fn mapping_value(draft: &StationImportDraft, field: &str) -> String {
     match value {
         Some(value) if !value.is_empty() => value.to_owned(),
         _ => "— not mapped —".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SeriesController, SeriesInputKey, ZarrInputKey, can_reuse_narrow_window};
+    use omo_project::stations::{ColumnMapping, StationRow, StationSnapshot, StationSource};
+
+    fn key(start: &str, end: &str) -> SeriesInputKey {
+        SeriesInputKey {
+            stations_sha256: "stations".into(),
+            entry_id: "product".into(),
+            window_start: start.into(),
+            window_end: end.into(),
+            max_distance: "7200".into(),
+            icechunk_init_time: String::new(),
+            icechunk_snapshot_id: String::new(),
+            icechunk_statistic: String::new(),
+            zarr: ZarrInputKey {
+                selected_metrics: vec!["temperature_2m_mean".into()],
+                pinned_run_ref: Some("run-ref".into()),
+                ..ZarrInputKey::default()
+            },
+        }
+    }
+
+    #[test]
+    fn narrower_window_reuses_same_accepted_inputs_without_dispatch() {
+        assert!(can_reuse_narrow_window(
+            &key("0", "360"),
+            &key("24", "48"),
+            [0, 360],
+            [24, 48]
+        ));
+        assert!(!can_reuse_narrow_window(
+            &key("0", "48"),
+            &key("0", "72"),
+            [0, 48],
+            [0, 72]
+        ));
+        let mut changed_metrics = key("24", "48");
+        changed_metrics.zarr.selected_metrics = vec!["wind_speed_100m_p90".into()];
+        assert!(!can_reuse_narrow_window(
+            &key("0", "360"),
+            &changed_metrics,
+            [0, 360],
+            [24, 48]
+        ));
+    }
+
+    #[test]
+    fn batch_filter_keeps_only_selected_stations_in_snapshot_order() {
+        let snapshot = StationSnapshot {
+            rows: vec![
+                StationRow {
+                    station_id: "A".into(),
+                    name: None,
+                    latitude: 0.0,
+                    longitude: 0.0,
+                    elevation_m: None,
+                },
+                StationRow {
+                    station_id: "B".into(),
+                    name: None,
+                    latitude: 1.0,
+                    longitude: 1.0,
+                    elevation_m: None,
+                },
+                StationRow {
+                    station_id: "C".into(),
+                    name: None,
+                    latitude: 2.0,
+                    longitude: 2.0,
+                    elevation_m: None,
+                },
+            ],
+            content_sha256: String::new(),
+            source: StationSource {
+                orig_path: "test".into(),
+                orig_sha256: String::new(),
+                imported_at_utc: String::new(),
+            },
+            mapping: ColumnMapping {
+                id: "id".into(),
+                lat: "lat".into(),
+                lon: "lon".into(),
+                name: None,
+                elevation: None,
+            },
+        };
+        assert_eq!(
+            SeriesController::filter_station_rows(&snapshot, &["C".into(), "A".into()])
+                .unwrap()
+                .iter()
+                .map(|row| row.station_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["A", "C"]
+        );
+        assert!(SeriesController::filter_station_rows(&snapshot, &["missing".into()]).is_err());
     }
 }
 
@@ -1440,6 +2391,8 @@ fn catalog_section(controller: &SeriesController) -> impl IntoElement {
     let cycle = controller.clone();
     let refresh = controller.clone();
     let cycle_stat = controller.clone();
+    let zarr_visibility = controller.clone();
+    let zarr_controls = controller.clone();
     view()
         .app_class("flex-col gap-2 rounded-lg border border-[#dedacf] p-3 dark:border-[#343b36]")
         .child(text("CATALOG").app_class(LABEL))
@@ -1458,6 +2411,67 @@ fn catalog_section(controller: &SeriesController) -> impl IntoElement {
                         .on_press(move || refresh.check_all())
                         .child(text("Refresh readiness")),
                 )
+                .child(when(
+                    move || zarr_visibility.selected_catalog_entry_tracked().is_some_and(|entry| entry.zarr_layout.is_some()),
+                    move || {
+                        let discover = zarr_controls.clone();
+                        let load_more = zarr_controls.clone();
+                        let refresh_latest = zarr_controls.clone();
+                        let data = zarr_controls.zarr_catalog;
+                        let selected_metrics = zarr_controls.zarr_selected_metrics;
+                        let selected_names = zarr_controls.zarr_selected_metric_names;
+                        let run_index = zarr_controls.zarr_run_index;
+                        let run_choice = zarr_controls.zarr_run_choice;
+                        let pinned_run = zarr_controls.zarr_pinned_run;
+                        let next_cursor = zarr_controls.zarr_next_cursor;
+                        let loading_more = zarr_controls.zarr_loading_more;
+                        view().app_class("flex-col gap-1")
+                            .child(
+                                view().app_class("flex-row flex-wrap gap-1")
+                                    .child(button().app_class(BTN).on_press(move || discover.discover_zarr()).child(text("Refresh Zarr access")))
+                                    .child(button().app_class(BTN).on_press(move || refresh_latest.refresh_latest_zarr_run()).child(text("Refresh latest run")))
+                                    .child(when(
+                                        move || next_cursor.get().is_some(),
+                                        move || {
+                                            let load_more = load_more.clone();
+                                            button().app_class(BTN).on_press(move || load_more.load_more_zarr_runs()).child(text(move || {
+                                                if loading_more.get() {
+                                                    "Loading more runs…".to_owned()
+                                                } else {
+                                                    "Load more runs".to_owned()
+                                                }
+                                            }))
+                                        },
+                                    )),
+                            )
+                            .child(text(move || {
+                                let label = match run_choice.get() {
+                                    ZarrBatchChoice::Explicit(utc) => format!("explicit {utc}"),
+                                    ZarrBatchChoice::LatestComplete => pinned_run
+                                        .get()
+                                        .map(|pin| format!("latest complete (pinned {})", pin.reference_time_utc))
+                                        .unwrap_or_else(|| "latest complete".into()),
+                                };
+                                data.get().map(|d| {
+                                    let run_detail = run_index
+                                        .get()
+                                        .and_then(|i| d.runs.get(i))
+                                        .map(|r| format!("{} ({} h usable)", r.run.reference_time_utc, r.run.horizon_h))
+                                        .unwrap_or_else(|| label.clone());
+                                    let more = if next_cursor.get().is_some() { "+" } else { "" };
+                                    format!("Group {} · {}{more} runs · {} metrics · run {}", d.group.as_str(), d.runs.len(), d.metrics.len(), run_detail)
+                                }).unwrap_or_else(|| {
+                                    let preserved = selected_names.get();
+                                    if preserved.is_empty() {
+                                        "Zarr discovery not checked.".into()
+                                    } else {
+                                        format!("Zarr discovery not checked · preserved metrics: {} · run {label}", preserved.join(", "))
+                                    }
+                                })
+                            }).app_class(HINT))
+                            .child(text(move || data.get().map(|d| d.metrics.iter().enumerate().map(|(i,m)| format!("{}{} {:?} ({})", if selected_metrics.get().contains(&i) {"✓ "} else {"  "}, m.variable, m.statistic, m.array_name)).collect::<Vec<_>>().join(" · ")).unwrap_or_default()).app_class(HINT))
+                    }
+                ))
                 .child(when(
                     move || has_statistics.get(),
                     move || {
@@ -1655,6 +2669,7 @@ fn icechunk_discovery_section(controller: &SeriesController) -> impl IntoElement
 
 fn run_section(controller: &SeriesController, apply_sql: Rc<dyn Fn(String)>) -> impl IntoElement {
     let run = controller.clone();
+    let retry = controller.clone();
     let cancel = controller.clone();
     let show = controller.clone();
     let show_chart = controller.clone();
@@ -1666,6 +2681,8 @@ fn run_section(controller: &SeriesController, apply_sql: Rc<dyn Fn(String)>) -> 
     let outcome = controller.outcome;
     let saved_exports = controller.saved_exports;
     let status = controller.status;
+    let zarr_visibility = controller.clone();
+    let zarr_controls = controller.clone();
     let stale = {
         let controller = controller.clone();
         computed(move || {
@@ -1725,6 +2742,26 @@ fn run_section(controller: &SeriesController, apply_sql: Rc<dyn Fn(String)>) -> 
             outcome
                 .matches
                 .iter()
+                .filter(|m| m.status == "Matched")
+                .take(100)
+                .map(|m| {
+                    let point = match (m.grid_lat, m.grid_lon) {
+                        (Some(latitude), Some(longitude)) => {
+                            let distance = m
+                                .distance_m
+                                .map(|distance| format!(" ({distance:.0} m)"))
+                                .unwrap_or_default();
+                            format!("{latitude:.4}, {longitude:.4}{distance}")
+                        }
+                        _ => "grid unavailable".into(),
+                    };
+                    format!("{} → {point}", m.station_id)
+                }),
+        );
+        lines.extend(
+            outcome
+                .matches
+                .iter()
                 .filter(|m| m.status != "Matched")
                 .take(100)
                 .map(|m| format!("{} — no match: {}", m.station_id, m.reason)),
@@ -1759,6 +2796,56 @@ fn run_section(controller: &SeriesController, apply_sql: Rc<dyn Fn(String)>) -> 
                         .app_class(FIELD),
                 ),
         )
+        .child(when(
+            move || zarr_visibility.selected_catalog_entry_tracked().is_some_and(|entry| entry.zarr_layout.is_some()),
+            move || {
+                let data = zarr_controls.zarr_catalog;
+                let chosen = zarr_controls.zarr_selected_metrics;
+                let ctl = zarr_controls.clone();
+                let run_ctl = zarr_controls.clone();
+                let metric_items = move || {
+                    data.get()
+                        .map(|d| {
+                            d.metrics
+                                .iter()
+                                .enumerate()
+                                .map(|(i, m)| {
+                                    (
+                                        i,
+                                        m.array_name.clone(),
+                                        format!("{:?}", m.statistic),
+                                        m.group.as_str().to_owned(),
+                                    )
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default()
+                };
+            view().app_class("flex-col gap-1")
+                    .child(text("Zarr metrics · select any combination").app_class(HINT))
+                    .child(scroll().app_class("max-h-[160px]").child(
+                        view().app_class("flex-col gap-1").child(each(
+                            metric_items,
+                            |(i, array_name, _, _)| format!("{i}:{array_name}"),
+                            move |item, _| {
+                                let toggle = ctl.clone();
+                                button()
+                                    .app_class(BTN)
+                                    .on_press(move || {
+                                        let idx = item.get_untracked().0;
+                                        toggle.toggle_zarr_metric(idx);
+                                    })
+                                    .child(text(move || {
+                                        let (idx, array_name, stat, group) = item.get();
+                                        let mark = if chosen.get().contains(&idx) { "✓ " } else { "○ " };
+                                        format!("{mark}{array_name} · {stat} · {group}")
+                                    }))
+                            },
+                        )),
+                    ))
+                    .child(button().app_class(BTN).on_press(move || run_ctl.cycle_zarr_run()).child(text("Cycle run (latest / explicit)")))
+            }
+        ))
         .child(
             view()
                 .app_class("flex-row gap-2")
@@ -1766,13 +2853,19 @@ fn run_section(controller: &SeriesController, apply_sql: Rc<dyn Fn(String)>) -> 
                     button()
                         .app_class(BTN_PRIMARY)
                         .on_press(move || run.run_series())
-                        .child(text("Run series")),
+                        .child(text("Submit station batch")),
                 )
                 .child(
                     button()
                         .app_class(BTN)
                         .on_press(move || cancel.cancel_series())
                         .child(text("Cancel")),
+                )
+                .child(
+                    button()
+                        .app_class(BTN)
+                        .on_press(move || retry.run_series())
+                        .child(text("Retry series")),
                 ),
         )
         .child(text(move || status.get()).app_class(HINT))
@@ -1784,7 +2877,7 @@ fn run_section(controller: &SeriesController, apply_sql: Rc<dyn Fn(String)>) -> 
                     .app_class("whitespace-pre-wrap text-[11px] leading-4"),
             ),
         )
-        .child(text("Selected station ids (comma-separated, empty = all)").app_class("text-xs"))
+        .child(text("Selected station ids (comma-separated, empty = all); selected stations are submitted together as one batch").app_class("text-xs"))
         .child(
             view()
                 .app_class("flex-row gap-2")

@@ -1,0 +1,31 @@
+{
+  "positive_strict_rc": 0,
+  "positive_all_gates": {
+    "all_series_truth_ok": true,
+    "all_map_truth_ok": true,
+    "all_sc002_worker_series_met": true,
+    "all_sc002_worker_map_met": true,
+    "all_sc003_first_met": true,
+    "any_sc004_worker_met": true,
+    "any_sc003_map_reuse_met": true,
+    "all_live_product_checks_pass": true
+  },
+  "live_direct_checks": {
+    "three_cities_and_colocated": true,
+    "quota_lru_and_clear": true,
+    "reopen_persistent_cache_and_overlap": true,
+    "v4_sql_and_exports": true,
+    "sc003_first_query_fresh_worker": true
+  },
+  "neg1_real_sample_truth_mismatch_rc": 1,
+  "neg2_missing_values_count_tamper_rc": 1,
+  "neg3_latency_tamper_with_require_sc002_rc": 1,
+  "neg3_latency_tamper_report_only_default_rc": 0,
+  "neg4_download_over_limit_rc": 1,
+  "neg5_success_rate_18_of_20_rc": 1,
+  "neg6_map24_latency_over_4s_with_require_map_gates_rc": 1,
+  "neg7_live_reopen_bytes_1_with_pass_true_rc": 1,
+  "positive_strict_rc_after_map_hardening": 0,
+  "neg8_map_reuse_warm_bytes_10_with_reuse_verified_true_rc": 1,
+  "neg9_switch_truth_mismatches_1_with_spot_bool_true_rc": 1
+}

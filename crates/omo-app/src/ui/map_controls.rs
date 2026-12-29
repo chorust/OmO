@@ -13,6 +13,7 @@ const LABEL: &str = "text-[10px] font-semibold tracking-wide text-[#7d877f] dark
 
 pub(super) fn toolbar(controller: MapController) -> impl IntoElement {
     let field = controller.field;
+    let jump_time = signal(String::new());
     let palette = controller.palette;
     let locked_min = controller.locked_min;
     let locked_max = controller.locked_max;
@@ -36,6 +37,56 @@ pub(super) fn toolbar(controller: MapController) -> impl IntoElement {
     let export_path_input = controller.export_path_input;
     let exporting = controller.exporting;
     let loading = controller.loading;
+    let zarr_playing = controller.zarr_playing;
+    let cache_enabled = controller.zarr_cache_enabled;
+    let cache_capacity = controller.zarr_cache_capacity;
+    let cache_status = controller.zarr_cache_status;
+    let source_label = computed({
+        let series = controller.series.clone();
+        move || {
+            let region = series
+                .selected_catalog_entry_tracked()
+                .and_then(|entry| {
+                    entry
+                        .zarr_layout
+                        .map(|layout| layout.group.as_str().to_owned())
+                })
+                .unwrap_or_else(|| "select a Zarr resolution".into());
+            let names = series
+                .zarr_catalog
+                .get()
+                .map(|catalog| {
+                    series
+                        .zarr_selected_metrics
+                        .get()
+                        .into_iter()
+                        .filter_map(|index| catalog.metrics.get(index))
+                        .map(|metric| format!("{} {:?}", metric.variable, metric.statistic))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+                .unwrap_or_default();
+            format!("{region} · {names}")
+        }
+    });
+    let is_zarr = computed({
+        let field = controller.field;
+        let series = controller.series.clone();
+        move || {
+            field.get().is_some_and(|field| {
+                field.result.source_layout == omo_protocol::map::SourceLayout::ZarrStatistics
+            }) || series
+                .selected_catalog_entry_tracked()
+                .is_some_and(|entry| entry.zarr_layout.is_some())
+        }
+    });
+    let playback = controller.clone();
+    let metric = controller.clone();
+    let region = controller.clone();
+    let cache_config = controller.clone();
+    let cache_resize = controller.clone();
+    let cache_refresh = controller.clone();
+    let cache_clear = controller.clone();
     let cancel = controller.clone();
 
     view()
@@ -61,6 +112,27 @@ pub(super) fn toolbar(controller: MapController) -> impl IntoElement {
                 .app_class(BTN)
                 .on_press(move || next.step_valid_time(1))
                 .child(text("▶")),
+        )
+        .child(
+            input()
+                .value(move || jump_time.get())
+                .placeholder("UTC valid time")
+                .on_change(move |value: &str| jump_time.set(value.to_owned()))
+                .app_class("h-7 w-36 rounded-md border border-[#d6d1c5] bg-white px-2 text-xs dark:border-[#404740] dark:bg-[#202722]"),
+        )
+        .child(
+            button()
+                .app_class(BTN)
+                .on_press({
+                    let jump = controller.clone();
+                    move || {
+                        let value = jump_time.get_untracked();
+                        if !value.trim().is_empty() {
+                            jump.request_field(Some(value.trim().to_owned()));
+                        }
+                    }
+                })
+                .child(text("Jump")),
         )
         .child(view().app_class("mx-1 h-5 w-px bg-[#d6d1c5] dark:bg-[#404740]"))
         .child(text("PALETTE").app_class(LABEL))
@@ -140,6 +212,63 @@ pub(super) fn toolbar(controller: MapController) -> impl IntoElement {
                 .on_press(move || reload.request_field(None))
                 .child(text("Load field")),
         )
+        .child(when(
+            move || is_zarr.get(),
+            move || {
+                let play = playback.clone();
+                let cycle_metric = metric.clone();
+                let cycle_region = region.clone();
+                let configure = cache_config.clone();
+                let resize = cache_resize.clone();
+                let refresh = cache_refresh.clone();
+                let clear = cache_clear.clone();
+                view()
+                    .app_class("flex-row flex-wrap items-center gap-1")
+                    .child(
+                        button()
+                            .app_class(BTN)
+                            .on_press(move || play.toggle_zarr_playback())
+                            .child(text(move || if zarr_playing.get() { "Pause" } else { "Play" })),
+                    )
+                    .child(
+                        button()
+                            .app_class(BTN)
+                            .on_press(move || cycle_region.cycle_zarr_region())
+                            .child(text("Next region")),
+                    )
+                    .child(
+                        button()
+                            .app_class(BTN)
+                            .on_press(move || {
+                                cycle_metric.cycle_zarr_map_metric();
+                            })
+                            .child(text("Next metric / statistic")),
+                    )
+                    .child(
+                        input()
+                            .value(move || cache_capacity.get())
+                            .placeholder("capacity bytes")
+                            .on_change(move |value: &str| {
+                                cache_capacity.set(value.to_owned());
+                                if cache_enabled.get_untracked() {
+                                    resize.configure_zarr_cache(true);
+                                }
+                            })
+                            .app_class("h-7 w-24 rounded-md border border-[#d6d1c5] bg-white px-2 text-xs dark:border-[#404740] dark:bg-[#202722]"),
+                    )
+                    .child(
+                        checkbox()
+                            .app_class("flex-row items-center gap-1 text-[10px]")
+                            .checked(move || cache_enabled.get())
+                            .on_change(move |enabled: &bool| configure.configure_zarr_cache(*enabled))
+                            .child(text("Retain privately")),
+                    )
+                    .child(button().app_class(BTN).on_press(move || refresh.refresh_zarr_cache()).child(text("Check cache")))
+                    .child(button().app_class(BTN).on_press(move || clear.clear_zarr_cache()).child(text("Clear cache")))
+                    .child(text(move || source_label.get()).app_class("w-full text-[10px] text-[#6b786f]"))
+                    .child(text(move || cache_status.get()).app_class("w-full text-[10px] text-[#6b786f]"))
+            },
+        ))
         .child(when(
             move || loading.get() || exporting.get(),
             move || {

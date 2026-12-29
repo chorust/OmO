@@ -6,6 +6,8 @@ use nsh_base::{button, input};
 use nsh_core::prelude::*;
 use serde_json::Value;
 
+use super::series_panel::SeriesController;
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn panel(
     status: Signal<String>,
@@ -16,6 +18,7 @@ pub(crate) fn panel(
     worker_generation: Signal<u64>,
     bootstrap_report: Signal<Option<Value>>,
     manual_export_path: Signal<String>,
+    series: SeriesController,
     on_cancel: Rc<dyn Fn()>,
     on_retry: Rc<dyn Fn()>,
     on_manual_export: Rc<dyn Fn()>,
@@ -23,6 +26,9 @@ pub(crate) fn panel(
     let cancel = on_cancel.clone();
     let retry = on_retry.clone();
     let export_manual = on_manual_export.clone();
+    let submit_series = series.clone();
+    let cancel_series = series.clone();
+    let retry_series = series.clone();
     view()
         .app_class("flex-col size-full bg-[#f5f3ed] text-[#24312c] dark:bg-[#1b201c] dark:text-[#e6e9e2]")
         .child(
@@ -48,8 +54,26 @@ pub(crate) fn panel(
                         .child(text(move || format!("Worker generation {}", worker_generation.get()))
                             .app_class("text-xs text-[#7d877f] dark:text-[#9ba69e]"))
                         .child(text("Retry submits the current SQL revision as the latest preview. Cancel interrupts the active preview.")
-                            .app_class("text-xs leading-5 text-[#7d877f] dark:text-[#9ba69e]")),
+                            .app_class("text-xs leading-5 text-[#7d877f] dark:text-[#9ba69e]"))
+                        .child(view().app_class("mt-3 flex-col gap-2 rounded-lg border border-[#d7d2c7] bg-white/70 p-3 dark:border-[#404740] dark:bg-[#202722]")
+                            .child(text("Station series batch").app_class("text-xs font-semibold"))
+                            .child(text(move || series.status.get())
+                                .app_class("text-xs leading-5 text-[#64736a] dark:text-[#a4ada6]"))
+                            .child(view().app_class("flex-row gap-2")
+                                .child(button()
+                                    .app_class("h-7 rounded-md bg-[#24584c] px-3 text-xs font-semibold text-white hover:bg-[#1d4a40]")
+                                    .on_press(move || submit_series.run_series())
+                                    .child(text("Submit batch")))
+                                .child(button()
+                                    .app_class("h-7 rounded-md border border-[#d7d2c7] px-3 text-xs font-medium text-[#707a72] hover:bg-[#eeece5] dark:border-[#404740] dark:hover:bg-[#252c27]")
+                                    .on_press(move || cancel_series.cancel_series())
+                                    .child(text("Cancel batch")))
+                                .child(button()
+                                    .app_class("h-7 rounded-md border border-[#d7d2c7] px-3 text-xs font-medium text-[#707a72] hover:bg-[#eeece5] dark:border-[#404740] dark:hover:bg-[#252c27]")
+                                    .on_press(move || retry_series.run_series())
+                                    .child(text("Retry batch")))),
                 )
+            )
                 .child(view().app_class("w-px shrink-0 bg-[#ddd9cf] dark:bg-[#343b36]"))
                 .child(
                     view()

@@ -67,3 +67,40 @@ fn display_only_numeric_export_is_rejected_before_writing() {
     ));
     assert!(!dir.path().join("g6/display-1.arrow").exists());
 }
+
+#[test]
+fn arrow_writer_rejects_invalid_native_zarr_source_identity_before_writing() {
+    use omo_protocol::data_source::ZarrStatisticsSelector;
+    use omo_protocol::zarr::{RunRef, ZarrGroup};
+
+    let dir = tempfile::tempdir().unwrap();
+    let spec = DataSourceSpec::ZarrChunk {
+        store_url: omo_protocol::zarr::ZARR_STATISTICS_ROOT.into(),
+        variable: "temperature_2m_mean".into(),
+        selector: serde_json::to_value(ZarrStatisticsSelector {
+            kind: "wn3_statistics".into(),
+            group: ZarrGroup::Res0p1,
+            reference_time_utc: "2026-01-01T00:00:00Z".into(),
+            lead_h: 0,
+            run_ref: RunRef("".into()),
+        })
+        .unwrap(),
+    };
+    let error = write_source_export_arrow(
+        &spec,
+        dir.path(),
+        "zarr-identity",
+        6,
+        std::iter::empty(),
+        ResultLimits {
+            rows: 10,
+            bytes: 1024 * 1024,
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        SourceArrowExportError::Rejected(FailKind::InvalidArgument(_))
+    ));
+    assert!(!dir.path().join("g6/zarr-identity.arrow").exists());
+}

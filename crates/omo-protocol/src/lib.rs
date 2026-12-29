@@ -19,3 +19,4 @@ pub mod snapshot;
 pub mod spatial;
 pub mod state;
 pub mod utc;
+pub mod zarr;

@@ -163,4 +163,22 @@ impl PreviewQueue {
     pub fn stale_error(&self, doc_id: &str) -> Option<&str> {
         self.documents.get(doc_id)?.stale_error.as_deref()
     }
+
+    /// Clears retained, queued, and in-flight preview state after authorization loss or
+    /// worker restart. Returns running request IDs for the caller to interrupt; late
+    /// completions for them are discarded as unknown.
+    pub fn revoke(&mut self) -> Vec<u64> {
+        let mut running_ids = Vec::new();
+        for state in self.documents.values_mut() {
+            if let Some(running) = state.running.take() {
+                running_ids.push(running.request_id);
+            }
+            state.queued = None;
+            state.dispatch_pending = None;
+            state.interrupt_sent = false;
+            state.last_good = None;
+            state.stale_error = None;
+        }
+        running_ids
+    }
 }

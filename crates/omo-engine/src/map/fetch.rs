@@ -281,7 +281,7 @@ pub fn band_sql(
             ),
             "value".to_owned(),
         ),
-        SourceLayout::Icechunk => {
+        SourceLayout::Icechunk | SourceLayout::ZarrStatistics => {
             unreachable!("band_sql is only used for Open-Meteo data_spatial/data_run layouts")
         }
     };
@@ -568,7 +568,7 @@ fn probe_regular_grid_spec(
             }
         }),
         SourceLayout::DataRun => query_with(false),
-        SourceLayout::Icechunk => {
+        SourceLayout::Icechunk | SourceLayout::ZarrStatistics => {
             return Err(FetchError::InvalidInput(
                 "om_grid_info is only used for Open-Meteo layouts".into(),
             ));

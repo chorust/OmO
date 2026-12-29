@@ -60,6 +60,31 @@ fn parse_fault_commit_step(
     }
 }
 
+fn test_export_fault_step() -> Result<Option<omo_engine::export::ExportStep>, BackendError> {
+    #[cfg(feature = "test-fault-injection")]
+    {
+        return parse_fault_commit_step(
+            std::env::var("OMO_TEST_EXPORT_FAULT_STEP").ok().as_deref(),
+        );
+    }
+    #[cfg(not(feature = "test-fault-injection"))]
+    {
+        Ok(None)
+    }
+}
+
+fn terminate_after_export_step(
+    selected: Option<omo_engine::export::ExportStep>,
+    completed: omo_engine::export::ExportStep,
+) {
+    #[cfg(feature = "test-fault-injection")]
+    if selected == Some(completed) {
+        std::process::abort();
+    }
+    #[cfg(not(feature = "test-fault-injection"))]
+    let _ = (selected, completed);
+}
+
 fn load_archive_catalog() -> Result<omo_engine::catalog::Catalog, String> {
     if let Ok(path) = std::env::var("OMOBENCH_CATALOG_PATH") {
         let raw = std::fs::read_to_string(&path)
@@ -68,6 +93,1239 @@ fn load_archive_catalog() -> Result<omo_engine::catalog::Catalog, String> {
     }
     omo_engine::catalog::Catalog::parse(include_str!("../../../catalog/products.json"))
         .map_err(|e| e.to_string())
+}
+
+fn zarr_backend_error(error: omo_worker::zarr::service::ZarrServiceError) -> BackendError {
+    use omo_worker::zarr::{auth::AuthError, service::ZarrServiceError, store::StoreError};
+
+    let code = error.code();
+    let kind = match error {
+        ZarrServiceError::RemoteUnavailable
+        | ZarrServiceError::Store(
+            StoreError::OfflineUnavailable | StoreError::NetworkUnreachable,
+        ) => FailKind::Capability("remote_unavailable".into()),
+        ZarrServiceError::Authentication(AuthError::CredentialsUnavailable) => {
+            FailKind::Capability("login_required".into())
+        }
+        ZarrServiceError::Authentication(AuthError::IdentityUnverified)
+        | ZarrServiceError::Store(StoreError::UnverifiedIdentity) => {
+            FailKind::Capability("identity_unverified".into())
+        }
+        ZarrServiceError::Authentication(AuthError::AccessDenied)
+        | ZarrServiceError::Store(StoreError::AccessDenied) => {
+            FailKind::Capability("access_denied".into())
+        }
+        ZarrServiceError::Authentication(AuthError::RequestFailed)
+        | ZarrServiceError::Store(StoreError::Unauthorized) => {
+            FailKind::Capability("reauth_required".into())
+        }
+        ZarrServiceError::Store(StoreError::Timeout) => FailKind::Timeout,
+        ZarrServiceError::Store(StoreError::Cancelled) => {
+            FailKind::Cancelled(omo_protocol::state::CancelLevel::Interrupt)
+        }
+        ZarrServiceError::Store(StoreError::RetryExhausted) => {
+            FailKind::Query("retry_exhausted".into())
+        }
+        ZarrServiceError::Store(StoreError::ChecksumMismatch | StoreError::InvalidResponse) => {
+            FailKind::Query("corrupt_range".into())
+        }
+        ZarrServiceError::Store(
+            StoreError::NotFound | StoreError::PreconditionFailed | StoreError::InvalidVersion,
+        )
+        | ZarrServiceError::StaleReference
+        | ZarrServiceError::InvalidManifest => FailKind::SourceChanged,
+        ZarrServiceError::InvalidSelection
+        | ZarrServiceError::Store(StoreError::UnsafeKey | StoreError::InvalidRange) => {
+            FailKind::InvalidArgument(format!("Zarr request: {code}"))
+        }
+        ZarrServiceError::RegistryFull => {
+            FailKind::BudgetExceeded("Zarr run reference registry is full".into())
+        }
+        ZarrServiceError::Store(_) => {
+            FailKind::Query("Zarr source integrity or storage request failed".into())
+        }
+    };
+    BackendError::typed(kind, code)
+}
+
+enum ZarrOperationError {
+    Store(omo_worker::zarr::store::StoreError),
+    Backend(BackendError),
+}
+impl ZarrOperationError {
+    fn into_backend(self) -> BackendError {
+        match self {
+            Self::Store(error) => {
+                zarr_backend_error(omo_worker::zarr::service::ZarrServiceError::Store(error))
+            }
+            Self::Backend(error) => error,
+        }
+    }
+}
+
+fn zarr_catalog_operation_error(
+    error: omo_worker::zarr::remote_catalog::RemoteCatalogError,
+) -> ZarrOperationError {
+    use omo_worker::zarr::remote_catalog::RemoteCatalogError;
+
+    match error {
+        RemoteCatalogError::Store(error) => ZarrOperationError::Store(error),
+        RemoteCatalogError::Limit => ZarrOperationError::Backend(BackendError::typed(
+            FailKind::BudgetExceeded("Zarr metadata or coordinate limit exceeded".into()),
+            "Zarr metadata or coordinate limit exceeded",
+        )),
+        RemoteCatalogError::Corrupt
+        | RemoteCatalogError::Decode
+        | RemoteCatalogError::Invalid(_) => ZarrOperationError::Backend(BackendError::typed(
+            FailKind::Query("Zarr catalog metadata is corrupt or unsupported".into()),
+            "Zarr catalog metadata is corrupt or unsupported",
+        )),
+    }
+}
+
+fn zarr_reader_operation_error(error: omo_worker::zarr::reader::ReaderError) -> ZarrOperationError {
+    use omo_worker::zarr::reader::ReaderError;
+
+    match error {
+        ReaderError::Store(error) => ZarrOperationError::Store(error),
+        ReaderError::BudgetExceeded => ZarrOperationError::Backend(BackendError::typed(
+            FailKind::BudgetExceeded("Zarr decode working set exceeded".into()),
+            "Zarr decode working set exceeded",
+        )),
+        ReaderError::SourceChanged => ZarrOperationError::Backend(BackendError::typed(
+            FailKind::SourceChanged,
+            "Zarr source object changed during the request",
+        )),
+        ReaderError::CorruptRange => ZarrOperationError::Backend(BackendError::typed(
+            FailKind::Query("corrupt_range".into()),
+            "corrupt_range",
+        )),
+        ReaderError::Decode => ZarrOperationError::Backend(BackendError::typed(
+            FailKind::Query("decode_error".into()),
+            "decode_error",
+        )),
+        ReaderError::InvalidMetadata => ZarrOperationError::Backend(BackendError::typed(
+            FailKind::Query("Zarr array metadata is invalid".into()),
+            "Zarr array metadata is invalid",
+        )),
+    }
+}
+
+fn zarr_plan_operation_error(error: omo_worker::zarr::planner::PlanError) -> BackendError {
+    use omo_worker::zarr::planner::PlanError;
+
+    match error {
+        PlanError::BudgetExceeded | PlanError::Overflow => BackendError::typed(
+            FailKind::BudgetExceeded(
+                "Zarr station selection exceeds the working-set budget".into(),
+            ),
+            "Zarr station selection exceeds the working-set budget",
+        ),
+        PlanError::InvalidMetadata => BackendError::typed(
+            FailKind::Query("Zarr array layout is invalid".into()),
+            "Zarr array layout is invalid",
+        ),
+    }
+}
+
+fn zarr_resolve_backend_error(error: omo_worker::zarr::run::ResolveError) -> BackendError {
+    use omo_worker::zarr::run::{EvidenceFailure, ResolveError};
+
+    match error {
+        ResolveError::InvalidSelection | ResolveError::MetricUnavailable => BackendError::typed(
+            FailKind::InvalidArgument("Zarr run selection is invalid".into()),
+            "Zarr run selection is invalid",
+        ),
+        ResolveError::ExplicitRunNotFound => {
+            BackendError::typed(FailKind::NoCompleteRun, "requested Zarr run was not found")
+        }
+        ResolveError::RunIncomplete => {
+            BackendError::typed(FailKind::RunIncomplete, "requested Zarr run is incomplete")
+        }
+        ResolveError::NoCompleteRun => BackendError::typed(
+            FailKind::NoCompleteRun,
+            "no complete Zarr run covers the request",
+        ),
+        ResolveError::Evidence(EvidenceFailure::VersionChanged) => BackendError::typed(
+            FailKind::SourceChanged,
+            "Zarr source object changed during run resolution",
+        ),
+        ResolveError::Evidence(EvidenceFailure::Transport | EvidenceFailure::Corrupt) => {
+            BackendError::typed(
+                FailKind::Query("Zarr target coverage could not be verified".into()),
+                "Zarr target coverage could not be verified",
+            )
+        }
+    }
+}
+
+fn zarr_valid_time(reference_time_utc: &str, lead_h: u32) -> Result<String, BackendError> {
+    let reference = omo_protocol::utc::parse_utc_rfc3339(reference_time_utc).ok_or_else(|| {
+        BackendError::typed(
+            FailKind::Query("invalid Zarr run time".into()),
+            "invalid Zarr run time",
+        )
+    })?;
+    let seconds = i64::from(lead_h)
+        .checked_mul(3600)
+        .and_then(|delta| reference.checked_add(delta))
+        .ok_or_else(|| {
+            BackendError::typed(
+                FailKind::BudgetExceeded("Zarr valid-time overflow".into()),
+                "Zarr valid-time overflow",
+            )
+        })?;
+    Ok(omo_protocol::utc::format_utc_rfc3339(seconds))
+}
+
+fn zarr_forecast_run(
+    candidate: &omo_worker::zarr::catalog::CandidateRun,
+    root_generation: Option<String>,
+) -> Result<omo_protocol::series::ForecastRun, BackendError> {
+    let cycle = candidate
+        .reference_time_utc
+        .get(11..13)
+        .filter(|hour| hour.parse::<u8>().is_ok_and(|hour| hour < 24))
+        .ok_or_else(|| {
+            BackendError::typed(
+                FailKind::Query("invalid Zarr cycle time".into()),
+                "invalid Zarr cycle time",
+            )
+        })?
+        .to_owned();
+    let valid_times = candidate
+        .lead_hours
+        .iter()
+        .map(|lead| zarr_valid_time(&candidate.reference_time_utc, *lead))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(omo_protocol::series::ForecastRun {
+        reference_time_utc: candidate.reference_time_utc.clone(),
+        cycle,
+        horizon_h: candidate.max_lead_hours,
+        valid_times,
+        object_url: omo_protocol::zarr::ZARR_STATISTICS_ROOT.to_owned(),
+        meta_etag: root_generation,
+    })
+}
+
+fn zarr_metric_units(
+    group: &omo_worker::zarr::catalog::GroupMetadata,
+    metrics: &[omo_protocol::zarr::ZarrMetric],
+) -> Result<Vec<omo_protocol::series::ZarrMetricUnit>, BackendError> {
+    metrics
+        .iter()
+        .map(|metric| {
+            let unit = group
+                .arrays
+                .iter()
+                .find(|array| array.name == metric.array_name)
+                .and_then(|array| array.units.as_deref())
+                .filter(|unit| !unit.trim().is_empty())
+                .ok_or_else(|| {
+                    BackendError::typed(
+                        FailKind::Query("selected Zarr metric has no source unit".into()),
+                        "selected Zarr metric has no source unit",
+                    )
+                })?
+                .to_owned();
+            Ok(omo_protocol::series::ZarrMetricUnit {
+                array_name: metric.array_name.clone(),
+                source_unit: unit.clone(),
+                display_unit: unit,
+                conversion: None,
+            })
+        })
+        .collect()
+}
+
+fn zarr_metric_layouts(
+    loaded: &omo_worker::zarr::remote_catalog::LoadedGroup<omo_worker::zarr::store::GcsStore>,
+    metrics: &[omo_protocol::zarr::ZarrMetric],
+    init_index: u64,
+) -> Result<Vec<omo_worker::zarr::planner::MetricArray>, BackendError> {
+    metrics
+        .iter()
+        .map(|metric| {
+            let array = loaded.arrays.get(&metric.array_name).ok_or_else(|| {
+                BackendError::typed(
+                    FailKind::Query("selected Zarr array is not decodable".into()),
+                    "selected Zarr array is not decodable",
+                )
+            })?;
+            let axis = |name: &str| {
+                array
+                    .dimensions
+                    .iter()
+                    .position(|dimension| dimension == name)
+                    .ok_or_else(|| {
+                        BackendError::typed(
+                            FailKind::Query("selected Zarr array dimensions are invalid".into()),
+                            "selected Zarr array dimensions are invalid",
+                        )
+                    })
+            };
+            if init_index >= array.shape[axis("init_time")?] {
+                return Err(BackendError::typed(
+                    FailKind::Query("Zarr run index is outside the array".into()),
+                    "Zarr run index is outside the array",
+                ));
+            }
+            Ok(omo_worker::zarr::planner::MetricArray(
+                omo_worker::zarr::planner::ArrayLayout {
+                    array_name: metric.array_name.clone(),
+                    shape: array.shape.clone(),
+                    shard_shape: array.shard_shape.clone(),
+                    inner_shape: array.inner_shape.clone(),
+                    init_axis: axis("init_time")?,
+                    lead_axis: axis("lead_time")?,
+                    latitude_axis: axis("lat")?,
+                    longitude_axis: axis("lon")?,
+                    init_index,
+                    element_bytes: array.element_bytes,
+                },
+            ))
+        })
+        .collect()
+}
+
+fn zarr_match_report(
+    matches: &[omo_worker::zarr::stations::StationMatch],
+    longitude_count: usize,
+) -> Result<Vec<plan_g::StationMatch>, BackendError> {
+    use omo_worker::zarr::stations::{StationMatchResult, UnmatchedReason};
+
+    matches
+        .iter()
+        .map(|station| match &station.result {
+            StationMatchResult::Matched {
+                latitude_index,
+                longitude_index,
+                grid_latitude,
+                grid_longitude,
+                distance_m,
+            } => {
+                let flat_index = latitude_index
+                    .checked_mul(longitude_count)
+                    .and_then(|index| index.checked_add(*longitude_index))
+                    .and_then(|index| u32::try_from(index).ok())
+                    .ok_or_else(|| {
+                        BackendError::typed(
+                            FailKind::BudgetExceeded("Zarr grid index overflow".into()),
+                            "Zarr grid index overflow",
+                        )
+                    })?;
+                Ok(plan_g::StationMatch {
+                    station_id: station.station_id.clone(),
+                    status: plan_g::MatchStatus::Matched,
+                    flat_index: Some(flat_index),
+                    grid_lat: Some(*grid_latitude),
+                    grid_lon: Some(*grid_longitude),
+                    distance_m: Some(*distance_m),
+                    reason: None,
+                })
+            }
+            StationMatchResult::Unmatched { reason } => Ok(plan_g::StationMatch {
+                station_id: station.station_id.clone(),
+                status: plan_g::MatchStatus::NoMatch,
+                flat_index: None,
+                grid_lat: None,
+                grid_lon: None,
+                distance_m: None,
+                reason: Some(match reason {
+                    UnmatchedReason::InvalidLatitude | UnmatchedReason::InvalidLongitude => {
+                        plan_g::NoMatchReason::InvalidCoordinate
+                    }
+                    UnmatchedReason::BeyondMaximumDistance => {
+                        plan_g::NoMatchReason::BeyondMaxDistance
+                    }
+                }),
+            }),
+        })
+        .collect()
+}
+
+fn zarr_candidate_index(
+    group: &omo_worker::zarr::catalog::GroupMetadata,
+    candidate: &omo_worker::zarr::catalog::CandidateRun,
+) -> Option<usize> {
+    group
+        .init_time
+        .values
+        .iter()
+        .position(|time| time == &candidate.reference_time_utc)
+}
+
+fn zarr_lead_indices(
+    group: &omo_worker::zarr::catalog::GroupMetadata,
+    window: omo_protocol::zarr::ZarrLeadWindow,
+) -> Vec<(u64, u32)> {
+    group
+        .lead_hours
+        .values
+        .iter()
+        .enumerate()
+        .filter_map(|(index, lead)| {
+            if *lead < f64::from(window.start_h) || *lead > f64::from(window.end_h) {
+                return None;
+            }
+            Some((index as u64, *lead as u32))
+        })
+        .collect()
+}
+
+fn select_zarr_map_lead(
+    lead_values: &[f64],
+    candidate_leads: &[u32],
+    window: omo_protocol::zarr::ZarrLeadWindow,
+    reference_time_utc: &str,
+    requested_valid_time_utc: Option<&str>,
+) -> Result<(u64, u32, String), BackendError> {
+    lead_values
+        .iter()
+        .enumerate()
+        .find_map(|(index, lead)| {
+            if !lead.is_finite()
+                || lead.fract() != 0.0
+                || *lead < f64::from(window.start_h)
+                || *lead > f64::from(window.end_h)
+                || *lead < 0.0
+                || *lead > f64::from(u32::MAX)
+            {
+                return None;
+            }
+            let lead_h = *lead as u32;
+            if !candidate_leads.contains(&lead_h) {
+                return None;
+            }
+            let valid_time = zarr_valid_time(reference_time_utc, lead_h).ok()?;
+            requested_valid_time_utc
+                .is_none_or(|requested| requested == valid_time)
+                .then_some((index as u64, lead_h, valid_time))
+        })
+        .ok_or_else(|| {
+            BackendError::typed(
+                FailKind::ValidTimeUnavailable,
+                "requested Zarr map frame is not published by the selected run",
+            )
+        })
+}
+fn zarr_skipped_candidates(skipped: &[omo_worker::zarr::run::SkippedCandidate]) -> Vec<String> {
+    use omo_worker::zarr::run::SkippedReason;
+
+    skipped
+        .iter()
+        .map(|candidate| {
+            let detail = match candidate.reason {
+                SkippedReason::NotProcessed => "not processed".to_owned(),
+                SkippedReason::LeadLimitTooShort {
+                    requested_end_h,
+                    max_lead_hours,
+                } => format!("max lead {max_lead_hours} h is below requested {requested_end_h} h"),
+                SkippedReason::LeadCoordinateMissing { lead_h } => {
+                    format!("lead coordinate {lead_h} h is missing")
+                }
+                SkippedReason::TargetCoverageMissing => {
+                    "selected target shard is missing".to_owned()
+                }
+            };
+            format!("{}: {detail}", candidate.reference_time_utc)
+        })
+        .collect()
+}
+
+struct ZarrReadOutput {
+    run: omo_protocol::series::ForecastRun,
+    selection: omo_protocol::zarr::ZarrSelection,
+    metrics: Vec<omo_protocol::zarr::ZarrMetric>,
+    metric_units: Vec<omo_protocol::series::ZarrMetricUnit>,
+    rows: Vec<omo_engine::series::schema::StationSeriesRow>,
+    matches: Vec<plan_g::StationMatch>,
+    metadata_objects: Vec<omo_protocol::zarr::ObjectVersion>,
+    target_objects: Vec<omo_worker::zarr::store::ObjectMetadata>,
+    skipped: Vec<String>,
+    index_bytes: u64,
+    payload_bytes: u64,
+    extra_bytes: u64,
+    failed_bytes: u64,
+    range_requests: u64,
+    metadata_bytes: u64,
+    validation_bytes: u64,
+    unique_blocks: u64,
+    reused_blocks: u64,
+    scheduler_attempts: u64,
+    scheduler_retries: u64,
+    max_working_set_bytes: usize,
+    catalog_ms: u64,
+    group_cache_hit: bool,
+    resolve_ms: u64,
+    chunk_read_ms: u64,
+}
+
+type LoadedGroupHandle = std::sync::Arc<
+    omo_worker::zarr::remote_catalog::LoadedGroup<omo_worker::zarr::store::GcsStore>,
+>;
+type ZarrCatalogParts = (
+    Vec<omo_protocol::zarr::ZarrMetric>,
+    Vec<omo_worker::zarr::catalog::CandidateRun>,
+    Vec<omo_worker::zarr::catalog::SkippedArray>,
+);
+struct SessionGroupCacheEntry {
+    loaded: LoadedGroupHandle,
+    catalog: std::sync::Arc<ZarrCatalogParts>,
+}
+type ZarrGroupCache = HashMap<(String, String), SessionGroupCacheEntry>;
+
+fn zarr_session_group(
+    cache: &mut ZarrGroupCache,
+    store: &std::sync::Arc<omo_worker::zarr::store::GcsStore>,
+    group: omo_protocol::zarr::ZarrGroup,
+    principal: &str,
+) -> Result<(LoadedGroupHandle, std::sync::Arc<ZarrCatalogParts>, bool), ZarrOperationError> {
+    let key = (principal.to_owned(), group.as_str().to_owned());
+    if let Some(hit) = cache.get(&key) {
+        return Ok((
+            std::sync::Arc::clone(&hit.loaded),
+            std::sync::Arc::clone(&hit.catalog),
+            true,
+        ));
+    }
+    let loaded = std::sync::Arc::new(
+        omo_worker::zarr::remote_catalog::load_group(
+            std::sync::Arc::clone(store),
+            group,
+        )
+        .map_err(zarr_catalog_operation_error)?,
+    );
+    let catalog_parts = std::sync::Arc::new(
+        omo_worker::zarr::catalog::parse_group(&loaded.metadata).map_err(|error| {
+            ZarrOperationError::Backend(BackendError::typed(
+                FailKind::Query("Zarr catalog metadata is invalid".into()),
+                format!("Zarr catalog metadata is invalid: {error}"),
+            ))
+        })?,
+    );
+    cache.insert(
+        key,
+        SessionGroupCacheEntry {
+            loaded: std::sync::Arc::clone(&loaded),
+            catalog: std::sync::Arc::clone(&catalog_parts),
+        },
+    );
+    Ok((loaded, catalog_parts, false))
+}
+
+struct ZarrSeriesReadContext<'a> {
+    store: std::sync::Arc<omo_worker::zarr::store::GcsStore>,
+    request: &'a SeriesRequest,
+    entry: &'a omo_protocol::series::CatalogEntry,
+    stations: &'a [omo_engine::series::Station],
+    registered: Option<&'a omo_worker::zarr::service::RegisteredRun>,
+    cancellation: &'a omo_engine::series::SeriesCancel,
+    cache: Option<std::sync::Arc<omo_worker::zarr::cache::BlockCache>>,
+    access: &'a omo_worker::zarr::auth::AccessContext,
+    loaded_group: LoadedGroupHandle,
+    catalog_parts: std::sync::Arc<ZarrCatalogParts>,
+    shard_index_cache: std::sync::Arc<omo_worker::zarr::reader::ShardIndexCache>,
+    group_cache_hit: bool,
+    catalog_ms: u64,
+    catalog_metadata_bytes: u64,
+}
+
+fn read_zarr_series(ctx: ZarrSeriesReadContext<'_>) -> Result<ZarrReadOutput, ZarrOperationError> {
+    let ZarrSeriesReadContext {
+        store,
+        request,
+        entry,
+        stations,
+        registered,
+        cancellation,
+        cache,
+        access,
+        loaded_group,
+        catalog_parts,
+        shard_index_cache,
+        group_cache_hit,
+        catalog_ms,
+        catalog_metadata_bytes,
+    } = ctx;
+    use omo_protocol::{
+        series::{RunSelector, ZarrDiscoverRequest, ZarrMetricRequest},
+        zarr::ZarrLeadWindow,
+    };
+    use omo_worker::zarr::{
+        catalog,
+        planner::plan_station_read_batches,
+        reader::{
+            MAX_WORKING_SET_BYTES, Reader, Sample, Selection, run_parallel_bounded,
+        },
+        run::{self, EvidenceError, EvidenceFailure},
+        stations::{self, Station as ZarrStation},
+        store::{ObjectMetadata, RangeStore, StoreError},
+    };
+
+    let scheduled_before = store.schedule_stats();
+    let discarded_before = store.discarded_retry_bytes();
+
+    cancellation
+        .check()
+        .map_err(|error| ZarrOperationError::Backend(map_series_error(error)))?;
+    let zarr_request = request.zarr.as_ref().ok_or_else(|| {
+        ZarrOperationError::Backend(BackendError::typed(
+            FailKind::InvalidArgument("Zarr series request is missing its selection".into()),
+            "Zarr series request is missing its selection",
+        ))
+    })?;
+    let group = entry
+        .zarr_layout
+        .as_ref()
+        .map(|layout| layout.group)
+        .ok_or_else(|| {
+            ZarrOperationError::Backend(BackendError::typed(
+                FailKind::InvalidArgument("catalog entry is not a Zarr statistics source".into()),
+                "catalog entry is not a Zarr statistics source",
+            ))
+        })?;
+    let window = ZarrLeadWindow {
+        start_h: request.window.start_h,
+        end_h: request.window.end_h,
+    };
+    let discovery_request = ZarrDiscoverRequest {
+        entry_id: entry.id.clone(),
+        run: Some(request.run.clone()),
+        window: Some(window),
+        metrics: Some(
+            zarr_request
+                .metrics
+                .iter()
+                .map(|metric| ZarrMetricRequest {
+                    variable: metric.variable.clone(),
+                    statistic: metric.statistic,
+                })
+                .collect(),
+        ),
+        cursor: None,
+    };
+
+    let loaded = loaded_group.as_ref();
+    let resolve_started = Instant::now();
+    let metadata_after_load = store.metadata_traffic_bytes();
+    let (available_metrics, candidates, skipped_arrays) = catalog_parts.as_ref();
+    let selected = discovery_request
+        .validate_for_entry(entry, available_metrics)
+        .map_err(|error| {
+            ZarrOperationError::Backend(BackendError::typed(
+                FailKind::InvalidArgument("invalid Zarr series selection".into()),
+                format!("invalid Zarr series selection: {error}"),
+            ))
+        })?
+        .ok_or_else(|| {
+            ZarrOperationError::Backend(BackendError::typed(
+                FailKind::InvalidArgument("Zarr series selection is incomplete".into()),
+                "Zarr series selection is incomplete",
+            ))
+        })?;
+    let selection = selected.selection;
+    if let Some(registered) = registered {
+        let explicit_ref = match &request.run {
+            RunSelector::Explicit { reference_time_utc } => Some(reference_time_utc.as_str()),
+            RunSelector::LatestComplete(_) => None,
+        };
+        registered
+            .validate_derived_selection(&selection, explicit_ref)
+            .map_err(|error| ZarrOperationError::Backend(zarr_backend_error(error)))?;
+    }
+
+    let zarr_stations = stations
+        .iter()
+        .map(|station| ZarrStation {
+            id: station.station_id.clone(),
+            latitude: station.latitude,
+            longitude: station.longitude,
+        })
+        .collect::<Vec<_>>();
+    let station_matches = stations::match_stations(
+        &zarr_stations,
+        &loaded.metadata.latitude.values,
+        &loaded.metadata.longitude.values,
+        f64::from(request.max_distance_m),
+    )
+    .map_err(|error| {
+        ZarrOperationError::Backend(BackendError::typed(
+            FailKind::Query("Zarr station grid is invalid".into()),
+            format!("Zarr station grid is invalid: {error:?}"),
+        ))
+    })?;
+
+    let selected_objects =
+        std::cell::RefCell::new(std::collections::BTreeMap::<String, ObjectMetadata>::new());
+    let selected_plans = std::cell::RefCell::new(None::<omo_worker::zarr::planner::PlanBatches>);
+    let store_failure = std::cell::RefCell::new(None::<StoreError>);
+    let plan_failure = std::cell::RefCell::new(None::<omo_worker::zarr::planner::PlanError>);
+    let backend_failure = std::cell::RefCell::new(None::<BackendError>);
+    let evidence = |candidate: &catalog::CandidateRun,
+                    metrics: &[omo_protocol::zarr::ZarrMetric],
+                    selected_window: ZarrLeadWindow|
+     -> Result<(), run::EvidenceError> {
+        selected_objects.borrow_mut().clear();
+        selected_plans.borrow_mut().take();
+        if let Err(error) = cancellation.check() {
+            backend_failure.replace(Some(map_series_error(error)));
+            return Err(EvidenceError::Failure(EvidenceFailure::Transport));
+        }
+        let Some(init_index) = zarr_candidate_index(&loaded.metadata, candidate) else {
+            backend_failure.replace(Some(BackendError::typed(
+                FailKind::Query("Zarr run is absent from its init_time coordinate".into()),
+                "Zarr run is absent from its init_time coordinate",
+            )));
+            return Err(EvidenceError::Failure(EvidenceFailure::Corrupt));
+        };
+        let layouts = match zarr_metric_layouts(&loaded, metrics, init_index as u64) {
+            Ok(layouts) => layouts,
+            Err(error) => {
+                backend_failure.replace(Some(error));
+                return Err(EvidenceError::Failure(EvidenceFailure::Corrupt));
+            }
+        };
+        let leads = zarr_lead_indices(&loaded.metadata, selected_window);
+        let lead_indices = leads.iter().map(|(index, _)| *index).collect::<Vec<_>>();
+        let plans = match plan_station_read_batches(
+            &station_matches,
+            &layouts,
+            &lead_indices,
+            MAX_WORKING_SET_BYTES,
+        ) {
+            Ok(plans) => plans,
+            Err(error) => {
+                plan_failure.replace(Some(error));
+                return Err(EvidenceError::Failure(EvidenceFailure::Corrupt));
+            }
+        };
+        let mut shard_keys = std::collections::BTreeSet::<String>::new();
+        for plan in &plans.batches {
+            for chunk in &plan.chunks {
+                let relative_key =
+                    match loaded.shard_key(group.as_str(), &chunk.key.array_name, &chunk.key.shard)
+                    {
+                        Ok(key) => key,
+                        Err(error) => {
+                            backend_failure
+                                .replace(Some(zarr_catalog_operation_error(error).into_backend()));
+                            return Err(EvidenceError::Failure(EvidenceFailure::Corrupt));
+                        }
+                    };
+                shard_keys.insert(relative_key.trim_start_matches('/').to_owned());
+            }
+        }
+        let shard_keys: Vec<String> = shard_keys.into_iter().collect();
+        let evidence_stop = std::sync::atomic::AtomicBool::new(false);
+        let evidence_workers = store.concurrency_limit().min(shard_keys.len().max(1));
+        let metadata_results = run_parallel_bounded(
+            shard_keys.len(),
+            evidence_workers,
+            &evidence_stop,
+            |index| {
+                if cancellation.is_cancelled() {
+                    return Err(StoreError::Cancelled);
+                }
+                store.object_metadata(&shard_keys[index])
+            },
+        );
+        let mut objects = std::collections::BTreeMap::new();
+        for result in metadata_results {
+            let result = result.unwrap_or(Err(StoreError::Cancelled));
+            match result {
+                Ok(object) => {
+                    objects.insert(object.version.key.clone(), object);
+                }
+                Err(StoreError::NotFound) => return Err(EvidenceError::MissingPublication),
+                Err(error @ StoreError::PreconditionFailed) => {
+                    store_failure.replace(Some(error));
+                    return Err(EvidenceError::Failure(EvidenceFailure::VersionChanged));
+                }
+                Err(error @ (StoreError::Unauthorized | StoreError::AccessDenied)) => {
+                    store_failure.replace(Some(error));
+                    return Err(EvidenceError::Failure(EvidenceFailure::Transport));
+                }
+                Err(
+                    error @ (StoreError::InvalidResponse
+                    | StoreError::ChecksumMismatch
+                    | StoreError::InvalidVersion),
+                ) => {
+                    store_failure.replace(Some(error));
+                    return Err(EvidenceError::Failure(EvidenceFailure::Corrupt));
+                }
+                Err(error) => {
+                    store_failure.replace(Some(error));
+                    return Err(EvidenceError::Failure(EvidenceFailure::Transport));
+                }
+            }
+        }
+        selected_objects.replace(objects);
+        selected_plans.replace(Some(plans));
+        Ok(())
+    };
+
+    let choice = registered.map_or_else(
+        || request.run.clone(),
+        |registered| RunSelector::explicit(registered.manifest.reference_time_utc.clone()),
+    );
+    let resolved_result = run::resolve(
+        &selection,
+        &choice,
+        candidates,
+        available_metrics,
+        &evidence,
+    );
+    if let Some(error) = store_failure.borrow_mut().take() {
+        return Err(ZarrOperationError::Store(error));
+    }
+    if let Some(error) = backend_failure.borrow_mut().take() {
+        return Err(ZarrOperationError::Backend(error));
+    }
+    if let Some(error) = plan_failure.borrow_mut().take() {
+        return Err(ZarrOperationError::Backend(zarr_plan_operation_error(
+            error,
+        )));
+    }
+    let resolved = resolved_result
+        .map_err(zarr_resolve_backend_error)
+        .map_err(ZarrOperationError::Backend)?;
+    let candidate = candidates
+        .iter()
+        .find(|candidate| candidate.reference_time_utc == resolved.reference_time_utc)
+        .ok_or_else(|| {
+            ZarrOperationError::Backend(BackendError::typed(
+                FailKind::Query("resolved Zarr run disappeared from the catalog".into()),
+                "resolved Zarr run disappeared from the catalog",
+            ))
+        })?;
+    let plans = selected_plans.borrow_mut().take().ok_or_else(|| {
+        ZarrOperationError::Backend(BackendError::typed(
+            FailKind::Query("Zarr target coverage produced no read plan".into()),
+            "Zarr target coverage produced no read plan",
+        ))
+    })?;
+    let selected_objects = std::mem::take(&mut *selected_objects.borrow_mut());
+    if let Some(registered) = registered {
+        for current in &loaded.object_versions {
+            if !registered
+                .manifest
+                .objects
+                .iter()
+                .any(|expected| expected == current)
+            {
+                return Err(ZarrOperationError::Store(StoreError::PreconditionFailed));
+            }
+        }
+        if registered.manifest.reference_time_utc != candidate.reference_time_utc {
+            return Err(ZarrOperationError::Store(StoreError::PreconditionFailed));
+        }
+    }
+
+    if plans.rows as u64 > request.limits.rows {
+        return Err(ZarrOperationError::Backend(BackendError::typed(
+            FailKind::BudgetExceeded("Zarr result row limit exceeded".into()),
+            "Zarr result row limit exceeded",
+        )));
+    }
+    let lead_coordinates = zarr_lead_indices(&loaded.metadata, selection.window);
+    let lead_hours = lead_coordinates
+        .iter()
+        .map(|(_, lead)| *lead)
+        .collect::<Vec<_>>();
+    let matched_count = station_matches
+        .iter()
+        .filter(|matched| {
+            matches!(
+                &matched.result,
+                stations::StationMatchResult::Matched { .. }
+            )
+        })
+        .count();
+    let expected_rows = matched_count
+        .checked_mul(selection.metrics.len())
+        .and_then(|rows| rows.checked_mul(lead_hours.len()))
+        .ok_or_else(|| {
+            ZarrOperationError::Backend(BackendError::typed(
+                FailKind::BudgetExceeded("Zarr result row count overflow".into()),
+                "Zarr result row count overflow",
+            ))
+        })?;
+    if expected_rows != plans.rows {
+        return Err(ZarrOperationError::Backend(BackendError::typed(
+            FailKind::Query("Zarr plan and result row counts disagree".into()),
+            "Zarr plan and result row counts disagree",
+        )));
+    }
+    let mut station_ordinals: Vec<Option<usize>> = vec![None; station_matches.len()];
+    let mut next_ordinal = 0;
+    for (index, matched) in station_matches.iter().enumerate() {
+        if matches!(
+            &matched.result,
+            stations::StationMatchResult::Matched { .. }
+        ) {
+            station_ordinals[index] = Some(next_ordinal);
+            next_ordinal += 1;
+        }
+    }
+    let mut output = std::iter::repeat_with(|| None)
+        .take(plans.rows)
+        .collect::<Vec<Option<omo_engine::series::ZarrStationSeriesSample>>>();
+    let resolve_ms = resolve_started.elapsed().as_millis() as u64;
+    let mut index_bytes = 0u64;
+    let mut payload_bytes = 0u64;
+    let mut extra_bytes = 0u64;
+    let mut failed_bytes = 0u64;
+    let mut range_requests = 0u64;
+    let mut unique_blocks = 0u64;
+    let mut reused_blocks = 0u64;
+    let reader = (match &cache {
+        Some(cache) => Reader::with_cache(
+            std::sync::Arc::clone(&store),
+            std::sync::Arc::clone(cache),
+            access,
+        ),
+        None => Reader::new(std::sync::Arc::clone(&store)),
+    })
+    .with_shard_index_cache(std::sync::Arc::clone(&shard_index_cache));
+    reader.record_verified_objects(
+        selected_objects.values().map(|object| object.version.clone()),
+    );
+    let mut object_cache =
+        std::collections::HashMap::<String, omo_worker::zarr::store::ObjectMetadata>::new();
+
+    let chunk_started = Instant::now();
+    for plan in &plans.batches {
+        cancellation
+            .check()
+            .map_err(|error| ZarrOperationError::Backend(map_series_error(error)))?;
+        let mut plan_jobs = Vec::with_capacity(plan.chunks.len());
+        for chunk in &plan.chunks {
+            let metric = selection
+                .metrics
+                .iter()
+                .find(|metric| metric.array_name == chunk.key.array_name)
+                .ok_or_else(|| {
+                    ZarrOperationError::Backend(BackendError::typed(
+                        FailKind::Query("Zarr plan references an unknown metric".into()),
+                        "Zarr plan references an unknown metric",
+                    ))
+                })?;
+            let array = loaded.arrays.get(&metric.array_name).ok_or_else(|| {
+                ZarrOperationError::Backend(BackendError::typed(
+                    FailKind::Query("Zarr metric metadata disappeared".into()),
+                    "Zarr metric metadata disappeared",
+                ))
+            })?;
+            let relative_key = loaded
+                .shard_key(group.as_str(), &chunk.key.array_name, &chunk.key.shard)
+                .map_err(zarr_catalog_operation_error)?;
+            let full_key = format!(
+                "zarr/predictions.zarr/{}",
+                relative_key.trim_start_matches('/')
+            );
+            let object = if let Some(object) = object_cache.get(&full_key) {
+                object.clone()
+            } else {
+                let object = selected_objects.get(&full_key).cloned().ok_or_else(|| {
+                    ZarrOperationError::Backend(BackendError::typed(
+                        FailKind::Query("verified Zarr target shard is missing".into()),
+                        "verified Zarr target shard is missing",
+                    ))
+                })?;
+                object_cache.insert(full_key, object.clone());
+                object
+            };
+            let read_selection = Selection {
+                dimensions: array.dimensions.clone(),
+                shape: array.shape.clone(),
+                indices: array
+                    .dimensions
+                    .iter()
+                    .map(|dimension| (dimension.clone(), 0))
+                    .collect(),
+                inner_shape: array.inner_shape.clone(),
+            };
+            let path = format!("/{}/{}", group.as_str(), metric.array_name);
+            plan_jobs.push((
+                array.metadata.clone(),
+                read_selection,
+                path,
+                object,
+                chunk.key.shard.to_vec(),
+                chunk.key.inner.to_vec(),
+            ));
+        }
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let workers = store.concurrency_limit().min(plan_jobs.len().max(1));
+        let plan_fetched =
+            run_parallel_bounded(plan_jobs.len(), workers, &stop, |index| {
+                cancellation
+                    .check()
+                    .map_err(|error| ZarrOperationError::Backend(map_series_error(error)))?;
+                let (metadata, read_selection, path, object, shard, inner) =
+                    &plan_jobs[index];
+                reader
+                    .read_inner_chunk(
+                        metadata.clone(),
+                        read_selection,
+                        path,
+                        object.clone(),
+                        &object.version,
+                        shard,
+                        inner,
+                    )
+                    .map_err(zarr_reader_operation_error)
+            });
+        cancellation
+            .check()
+            .map_err(|error| ZarrOperationError::Backend(map_series_error(error)))?;
+        let mut decoded_chunks = Vec::with_capacity(plan.chunks.len());
+        for (index, slot) in plan_fetched.into_iter().enumerate() {
+            let (samples, stats) = match slot {
+                Some(Ok(value)) => value,
+                Some(Err(error)) => return Err(error),
+                None => {
+                    cancellation.check().map_err(|error| {
+                        ZarrOperationError::Backend(map_series_error(error))
+                    })?;
+                    return Err(ZarrOperationError::Backend(BackendError::typed(
+                        FailKind::Query("Zarr parallel chunk read aborted".into()),
+                        "Zarr parallel chunk read aborted",
+                    )));
+                }
+            };
+            index_bytes = index_bytes.checked_add(stats.index_bytes).ok_or_else(|| {
+                ZarrOperationError::Backend(BackendError::typed(
+                    FailKind::BudgetExceeded("Zarr byte accounting overflow".into()),
+                    "Zarr byte accounting overflow",
+                ))
+            })?;
+            payload_bytes = payload_bytes
+                .checked_add(stats.payload_bytes)
+                .ok_or_else(|| {
+                    ZarrOperationError::Backend(BackendError::typed(
+                        FailKind::BudgetExceeded("Zarr byte accounting overflow".into()),
+                        "Zarr byte accounting overflow",
+                    ))
+                })?;
+            extra_bytes = extra_bytes.checked_add(stats.extra_bytes).ok_or_else(|| {
+                ZarrOperationError::Backend(BackendError::typed(
+                    FailKind::BudgetExceeded("Zarr byte accounting overflow".into()),
+                    "Zarr extra-byte accounting overflow",
+                ))
+            })?;
+            failed_bytes = failed_bytes
+                .checked_add(stats.failed_bytes)
+                .ok_or_else(|| {
+                    ZarrOperationError::Backend(BackendError::typed(
+                        FailKind::BudgetExceeded("Zarr failed-byte accounting overflow".into()),
+                        "Zarr failed-byte accounting overflow",
+                    ))
+                })?;
+            range_requests = range_requests
+                .checked_add(stats.range_requests)
+                .ok_or_else(|| {
+                    ZarrOperationError::Backend(BackendError::typed(
+                        FailKind::BudgetExceeded("Zarr request accounting overflow".into()),
+                        "Zarr request accounting overflow",
+                    ))
+                })?;
+            unique_blocks = unique_blocks.saturating_add(u64::from(stats.reused_blocks == 0));
+            reused_blocks = reused_blocks.saturating_add(stats.reused_blocks);
+            decoded_chunks.push((samples, plan_jobs[index].3.clone()));
+        }
+
+        for scatter in &plan.scatter {
+            let ordinal = station_ordinals
+                .get(scatter.station_index)
+                .and_then(|ordinal| *ordinal)
+                .ok_or_else(|| {
+                    ZarrOperationError::Backend(BackendError::typed(
+                        FailKind::Query("Zarr scatter references an unmatched station".into()),
+                        "Zarr scatter references an unmatched station",
+                    ))
+                })?;
+            let (chunk_samples, object) =
+                decoded_chunks.get(scatter.chunk_index).ok_or_else(|| {
+                    ZarrOperationError::Backend(BackendError::typed(
+                        FailKind::Query("Zarr scatter references an unknown chunk".into()),
+                        "Zarr scatter references an unknown chunk",
+                    ))
+                })?;
+            let sample = chunk_samples.get(scatter.element_index).ok_or_else(|| {
+                ZarrOperationError::Backend(BackendError::typed(
+                    FailKind::Query(
+                        "Zarr scatter offset is outside the decoded inner chunk".into(),
+                    ),
+                    "Zarr scatter offset is outside the decoded inner chunk",
+                ))
+            })?;
+            let value = match sample {
+                Sample::Value(value) => Some(*value),
+                Sample::Missing | Sample::InvalidNaN => None,
+                Sample::InvalidInfinity => {
+                    return Err(ZarrOperationError::Backend(BackendError::typed(
+                        FailKind::Query("Zarr source contains an infinite value".into()),
+                        "Zarr source contains an infinite value",
+                    )));
+                }
+            };
+            let lead_h = *lead_hours.get(scatter.lead_index).ok_or_else(|| {
+                ZarrOperationError::Backend(BackendError::typed(
+                    FailKind::Query("Zarr scatter references an unknown lead".into()),
+                    "Zarr scatter references an unknown lead",
+                ))
+            })?;
+            let value = omo_engine::series::ZarrStationSeriesSample {
+                valid_time_utc: zarr_valid_time(&candidate.reference_time_utc, lead_h)
+                    .map_err(ZarrOperationError::Backend)?,
+                value,
+                source_object: format!("gs://{}/{}", object.version.bucket, object.version.key),
+                object_version: object.version.generation.clone(),
+            };
+            let row_index = ordinal
+                .checked_mul(selection.metrics.len())
+                .and_then(|index| index.checked_add(scatter.metric_index))
+                .and_then(|index| index.checked_mul(lead_hours.len()))
+                .and_then(|index| index.checked_add(scatter.lead_index))
+                .ok_or_else(|| {
+                    ZarrOperationError::Backend(BackendError::typed(
+                        FailKind::BudgetExceeded("Zarr scatter row index overflow".into()),
+                        "Zarr scatter row index overflow",
+                    ))
+                })?;
+            let target = output.get_mut(row_index).ok_or_else(|| {
+                ZarrOperationError::Backend(BackendError::typed(
+                    FailKind::Query("Zarr scatter row is outside the output buffer".into()),
+                    "Zarr scatter row is outside the output buffer",
+                ))
+            })?;
+            if target.replace(value).is_some() {
+                return Err(ZarrOperationError::Backend(BackendError::typed(
+                    FailKind::Query("Zarr planner produced a duplicate scatter row".into()),
+                    "Zarr planner produced a duplicate scatter row",
+                )));
+            }
+        }
+    }
+
+    let chunk_read_ms = chunk_started.elapsed().as_millis() as u64;
+    let matches_report =
+        zarr_match_report(&station_matches, loaded.metadata.longitude.values.len())
+            .map_err(ZarrOperationError::Backend)?;
+    let mut rows = Vec::with_capacity(plans.rows);
+    for (station_index, matched) in station_matches.iter().enumerate() {
+        let Some(ordinal) = station_ordinals[station_index] else {
+            continue;
+        };
+        let stations::StationMatchResult::Matched {
+            grid_latitude,
+            grid_longitude,
+            distance_m,
+            ..
+        } = &matched.result
+        else {
+            continue;
+        };
+        for (metric_index, metric) in selection.metrics.iter().enumerate() {
+            let start = ordinal
+                .checked_mul(selection.metrics.len())
+                .and_then(|index| index.checked_add(metric_index))
+                .and_then(|index| index.checked_mul(lead_hours.len()))
+                .ok_or_else(|| {
+                    ZarrOperationError::Backend(BackendError::typed(
+                        FailKind::BudgetExceeded("Zarr result row index overflow".into()),
+                        "Zarr result row index overflow",
+                    ))
+                })?;
+            let end = start.checked_add(lead_hours.len()).ok_or_else(|| {
+                ZarrOperationError::Backend(BackendError::typed(
+                    FailKind::BudgetExceeded("Zarr result row index overflow".into()),
+                    "Zarr result row index overflow",
+                ))
+            })?;
+            let mut metric_samples = Vec::with_capacity(lead_hours.len());
+            for sample in output.get_mut(start..end).ok_or_else(|| {
+                ZarrOperationError::Backend(BackendError::typed(
+                    FailKind::Query("Zarr result sample range is invalid".into()),
+                    "Zarr result sample range is invalid",
+                ))
+            })? {
+                metric_samples.push(sample.take().ok_or_else(|| {
+                    ZarrOperationError::Backend(BackendError::typed(
+                        FailKind::Query("Zarr result has an unread sample position".into()),
+                        "Zarr result has an unread sample position",
+                    ))
+                })?);
+            }
+            rows.extend(
+                omo_engine::series::assemble_zarr_station_series(
+                    &matched.station_id,
+                    &metric.array_name,
+                    metric_samples,
+                    Some(*grid_latitude),
+                    Some(*grid_longitude),
+                    Some(*distance_m),
+                )
+                .map_err(|error| ZarrOperationError::Backend(map_series_error(error)))?,
+            );
+        }
+    }
+    if rows.len() != plans.rows {
+        return Err(ZarrOperationError::Backend(BackendError::typed(
+            FailKind::Query("Zarr assembled row count does not match the read plan".into()),
+            "Zarr assembled row count does not match the read plan",
+        )));
+    }
+    let root_generation = loaded
+        .object_versions
+        .iter()
+        .find(|version| version.key == "zarr/predictions.zarr/zarr.json")
+        .map(|version| version.generation.clone());
+    let run = zarr_forecast_run(candidate, root_generation).map_err(ZarrOperationError::Backend)?;
+    let metric_units = zarr_metric_units(&loaded.metadata, &selection.metrics)
+        .map_err(ZarrOperationError::Backend)?;
+    let scheduled_after = store.schedule_stats();
+    let mut skipped = skipped_arrays
+        .iter()
+        .map(|array| format!("{}: {}", array.array_name, array.reason))
+        .collect::<Vec<_>>();
+    skipped.extend(zarr_skipped_candidates(&resolved.skipped));
+    let validation_end = store.metadata_traffic_bytes();
+    let validation_bytes = validation_end.saturating_sub(metadata_after_load);
+    let payload_bytes = payload_bytes.saturating_add(
+        store
+            .discarded_retry_bytes()
+            .saturating_sub(discarded_before),
+    );
+    Ok(ZarrReadOutput {
+        run,
+        metrics: selection.metrics.clone(),
+        selection,
+        metric_units,
+        rows,
+        matches: matches_report,
+        metadata_objects: loaded.object_versions.clone(),
+        target_objects: selected_objects.into_values().collect(),
+        skipped,
+        index_bytes,
+        payload_bytes,
+        extra_bytes,
+        failed_bytes,
+        range_requests,
+        metadata_bytes: catalog_metadata_bytes,
+        validation_bytes,
+        unique_blocks,
+        reused_blocks,
+        scheduler_attempts: scheduled_after.attempts.saturating_sub(scheduled_before.attempts),
+        scheduler_retries: scheduled_after.retries.saturating_sub(scheduled_before.retries),
+        max_working_set_bytes: plans.max_working_set_bytes,
+        catalog_ms,
+        group_cache_hit,
+        resolve_ms,
+        chunk_read_ms,
+    })
 }
 
 fn spatial_backend_error(error: omo_engine::spatial::SpatialError) -> BackendError {
@@ -243,10 +1501,89 @@ fn bbox_contains(bbox: &omo_protocol::map::MapBbox, lon: f64, lat: f64) -> bool 
             .any(|span| lon >= span[0] && lon <= span[1])
 }
 
+fn bbox_contains_bbox(
+    outer: &omo_protocol::map::MapBbox,
+    inner: &omo_protocol::map::MapBbox,
+) -> bool {
+    if !outer.is_valid()
+        || !inner.is_valid()
+        || inner.lat_min < outer.lat_min
+        || inner.lat_max > outer.lat_max
+    {
+        return false;
+    }
+    let mut spans = outer.lon_spans.clone();
+    spans.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    inner.lon_spans.iter().all(|[west, east]| {
+        let mut covered_to = *west;
+        for [outer_west, outer_east] in &spans {
+            if *outer_west > covered_to || *outer_east <= covered_to {
+                continue;
+            }
+            covered_to = *outer_east;
+            if covered_to >= *east {
+                return true;
+            }
+        }
+        false
+    })
+}
+
 #[derive(Clone)]
 struct QueryInfo {
     sql: String,
     rows: u64,
+}
+
+#[derive(Clone)]
+struct ZarrSqlContext {
+    group: omo_protocol::zarr::ZarrGroup,
+    reference_time_utc: String,
+    metrics: Vec<omo_protocol::zarr::ZarrMetric>,
+    metric_units: Vec<omo_protocol::series::ZarrMetricUnit>,
+    window: omo_protocol::zarr::ZarrLeadWindow,
+    valid_times_utc: Vec<String>,
+    requested_run: String,
+}
+
+fn build_zarr_sidecar_json(
+    input: omo_worker::zarr::provenance::ZarrProvenanceInput,
+) -> Result<serde_json::Value, BackendError> {
+    omo_worker::zarr::provenance::build_zarr_sidecar_json(input)
+        .map_err(|error| BackendError::typed(FailKind::Query(error.clone()), error))
+}
+
+#[derive(Clone)]
+struct AcceptedZarrResult {
+    generation: u64,
+    principal_hash: String,
+    run_ref: String,
+    manifest_id: String,
+    selection_id: String,
+    checked_at_utc: String,
+    object_versions: Vec<omo_protocol::zarr::ObjectVersion>,
+    metric_units: Vec<omo_protocol::series::ZarrMetricUnit>,
+    complete: bool,
+    sql_context: Option<ZarrSqlContext>,
+}
+
+#[derive(Clone)]
+struct ZarrDerivedBinding {
+    principal_hash: String,
+    source: Option<AcceptedZarrResult>,
+    transformations: Vec<String>,
+}
+
+impl AcceptedZarrResult {
+    fn permits(&self, generation: u64, principal_hash: &str) -> bool {
+        self.generation == generation
+            && self.complete
+            && !self.run_ref.is_empty()
+            && !self.manifest_id.is_empty()
+            && !self.selection_id.is_empty()
+            && !self.object_versions.is_empty()
+            && self.principal_hash == principal_hash
+    }
 }
 
 #[derive(Clone)]
@@ -313,8 +1650,15 @@ struct EngineBackend {
     result_root: PathBuf,
     generation: u64,
     query_by_result: HashMap<String, QueryInfo>,
+    accepted_zarr_results: HashMap<String, AcceptedZarrResult>,
+    accepted_zarr_fields: HashMap<String, AcceptedZarrResult>,
+    zarr_derived_results: HashMap<String, ZarrDerivedBinding>,
+    active_zarr_sql_binding: Option<AcceptedZarrResult>,
+    zarr_parquet_paths: std::collections::HashSet<String>,
+    zarr_sql_views_active: bool,
     series_cancel: std::sync::Arc<omo_engine::series::SeriesCancel>,
     stage_reporter: Option<StageReporter>,
+    zarr: omo_worker::zarr::ZarrService,
     fields: omo_engine::map::FieldCache,
     sources: omo_engine::source::SourceRegistry,
     tile_proxy: Option<std::sync::Arc<omo_worker::proxy::TileProxy>>,
@@ -324,6 +1668,14 @@ struct EngineBackend {
     block_sequence: u64,
     pmtiles: HashMap<String, CachedPmtiles>,
     icechunk_grids: Vec<CachedIcechunkGrid>,
+    zarr_cache: Option<std::sync::Arc<omo_worker::zarr::cache::BlockCache>>,
+    zarr_cache_principal: Option<String>,
+    zarr_cache_enabled: bool,
+    zarr_cache_capacity_bytes: u64,
+    zarr_cache_epoch: u64,
+    zarr_loaded_groups: ZarrGroupCache,
+    zarr_shard_objects: HashMap<String, omo_worker::zarr::store::ObjectMetadata>,
+    zarr_shard_index_cache: std::sync::Arc<omo_worker::zarr::reader::ShardIndexCache>,
 }
 
 /// Bounded worker cache of fetched Icechunk regional grids for `DataSourceSpec::ZarrChunk`.
@@ -342,6 +1694,81 @@ struct CachedPmtiles {
 }
 
 impl EngineBackend {
+    fn load_native_zarr_source_field(
+        &mut self,
+        source_id: &str,
+        variable: &str,
+        selector_value: &Value,
+        bbox: &omo_protocol::map::MapBbox,
+    ) -> Result<omo_engine::map::CachedField, BackendError> {
+        let selector: omo_protocol::data_source::ZarrStatisticsSelector =
+            serde_json::from_value(selector_value.clone()).map_err(|error| {
+                BackendError::typed(
+                    FailKind::InvalidArgument(error.to_string()),
+                    "invalid native Zarr selector",
+                )
+            })?;
+        let metric = native_zarr_metric(&selector, variable)?;
+        let entry_id = selector.group.entry_id();
+        let registered = self
+            .zarr
+            .resolve_run(&selector.run_ref.0, entry_id)
+            .map_err(zarr_backend_error)?
+            .clone();
+        if !registered
+            .selection
+            .metrics
+            .iter()
+            .any(|item| item == &metric)
+            || selector.lead_h < registered.selection.window.start_h
+            || selector.lead_h > registered.selection.window.end_h
+        {
+            return Err(zarr_backend_error(
+                omo_worker::zarr::service::ZarrServiceError::StaleReference,
+            ));
+        }
+        let catalog = self
+            .archive_catalog
+            .as_ref()
+            .ok_or("engine catalog is unavailable")?;
+        let entry = catalog
+            .entries
+            .iter()
+            .find(|entry| entry.id == entry_id)
+            .cloned()
+            .ok_or_else(|| {
+                BackendError::typed(
+                    FailKind::InvalidArgument("native Zarr catalog entry is unavailable".into()),
+                    "native Zarr catalog entry is unavailable",
+                )
+            })?;
+        let request = omo_protocol::map::LoadFieldRequest {
+            field_id: source_id.to_owned(),
+            catalog_entry: entry,
+            catalog_version: catalog.version.clone(),
+            run: omo_protocol::map::MapRunSelector::Explicit(selector.reference_time_utc.clone()),
+            valid_time_utc: Some(zarr_valid_time(
+                &selector.reference_time_utc,
+                selector.lead_h,
+            )?),
+            bbox: bbox.clone(),
+            force_data_run: false,
+            zarr: Some(omo_protocol::map::ZarrMapRequest {
+                active_array: variable.to_owned(),
+                metrics: registered.selection.metrics,
+                run_ref: Some(selector.run_ref),
+                window: registered.selection.window,
+            }),
+        };
+        self.map_load_zarr_field(&request)?;
+        self.fields.get(source_id).cloned().ok_or_else(|| {
+            BackendError::typed(
+                FailKind::SourceChanged,
+                "native Zarr field was not retained",
+            )
+        })
+    }
+
     fn fetch_zarr_chunk_grid(
         &mut self,
         source_hash: &str,
@@ -455,24 +1882,20 @@ impl EngineBackend {
                             (valid, lead)
                         }
                         Some(requested) => {
-                            let canonical =
-                                omo_engine::catalog::run::canonicalize_utc(requested).map_err(
-                                    |error| {
-                                        BackendError::typed(
-                                            FailKind::ValidTimeUnavailable,
-                                            format!("invalid valid_time_utc: {error}"),
-                                        )
-                                    },
-                                )?;
-                            let valid_unix =
-                                omo_protocol::utc::parse_utc_rfc3339(&canonical).ok_or_else(
-                                    || {
-                                        BackendError::typed(
-                                            FailKind::ValidTimeUnavailable,
-                                            format!("invalid valid_time_utc `{canonical}`"),
-                                        )
-                                    },
-                                )?;
+                            let canonical = omo_engine::catalog::run::canonicalize_utc(requested)
+                                .map_err(|error| {
+                                BackendError::typed(
+                                    FailKind::ValidTimeUnavailable,
+                                    format!("invalid valid_time_utc: {error}"),
+                                )
+                            })?;
+                            let valid_unix = omo_protocol::utc::parse_utc_rfc3339(&canonical)
+                                .ok_or_else(|| {
+                                    BackendError::typed(
+                                        FailKind::ValidTimeUnavailable,
+                                        format!("invalid valid_time_utc `{canonical}`"),
+                                    )
+                                })?;
                             let delta = valid_unix - ref_unix;
                             if delta < 0 || delta % 3600 != 0 {
                                 return Err(BackendError::typed(
@@ -509,23 +1932,22 @@ impl EngineBackend {
                             layout.first_lead_h,
                         ),
                         Some(requested) => {
-                            let canonical_valid =
-                                omo_engine::catalog::run::canonicalize_utc(requested).map_err(
-                                    |error| {
-                                        BackendError::typed(
-                                            FailKind::ValidTimeUnavailable,
-                                            format!("invalid valid_time_utc: {error}"),
-                                        )
-                                    },
-                                )?;
-                            let valid_unix =
-                                omo_protocol::utc::parse_utc_rfc3339(&canonical_valid)
-                                    .ok_or_else(|| {
-                                        BackendError::typed(
-                                            FailKind::ValidTimeUnavailable,
-                                            format!("invalid valid_time_utc `{canonical_valid}`"),
-                                        )
-                                    })?;
+                            let canonical_valid = omo_engine::catalog::run::canonicalize_utc(
+                                requested,
+                            )
+                            .map_err(|error| {
+                                BackendError::typed(
+                                    FailKind::ValidTimeUnavailable,
+                                    format!("invalid valid_time_utc: {error}"),
+                                )
+                            })?;
+                            let valid_unix = omo_protocol::utc::parse_utc_rfc3339(&canonical_valid)
+                                .ok_or_else(|| {
+                                    BackendError::typed(
+                                        FailKind::ValidTimeUnavailable,
+                                        format!("invalid valid_time_utc `{canonical_valid}`"),
+                                    )
+                                })?;
                             let delta = valid_unix - ref_unix;
                             if delta < 0 || delta % 3600 != 0 {
                                 return Err(BackendError::typed(
@@ -611,6 +2033,7 @@ impl EngineBackend {
             coverage_bbox: field.coverage.clone(),
             scan_metrics: loaded.metrics.to_json(),
             readout_path: None,
+            zarr: None,
         };
         self.fields.insert(field);
         serde_json::to_value(result).map_err(|e| e.to_string().into())
@@ -1004,28 +2427,50 @@ impl EngineBackend {
                 variable,
                 selector,
             } => {
-                let slice = omo_engine::icechunk::IcechunkZarrSlice::parse(
-                    store_url, variable, selector,
-                )
-                .map_err(|error| {
-                    BackendError::typed(
-                        FailKind::InvalidArgument(error.to_string()),
-                        "invalid ZarrChunk Icechunk selector",
+                if store_url == omo_protocol::zarr::ZARR_STATISTICS_ROOT {
+                    let field = self.load_native_zarr_source_field(
+                        &request.source_id,
+                        variable,
+                        selector,
+                        &request.bbox,
+                    )?;
+                    let omo_engine::map::field::GridValues::Regular(grid) = &field.values else {
+                        return Err(BackendError::typed(
+                            FailKind::SourceChanged,
+                            "native Zarr field is not a regular grid",
+                        ));
+                    };
+                    payloads.extend(sample_regular_grid_tile_payloads(
+                        grid,
+                        &request.tiles,
+                        provenance,
+                        Some(field.source_object.clone()),
+                        None,
+                    ));
+                } else {
+                    let slice = omo_engine::icechunk::IcechunkZarrSlice::parse(
+                        store_url, variable, selector,
                     )
-                })?;
-                let padded_bbox = omo_engine::icechunk::pad_bbox_deg(
-                    &omo_engine::map::fetch::clip_bbox(&request.bbox, None, 0.0),
-                    1.0,
-                );
-                let (grid, repo_uri, snapshot_id) =
-                    self.fetch_zarr_chunk_grid(source_hash, &slice, &padded_bbox)?;
-                payloads.extend(sample_regular_grid_tile_payloads(
-                    &grid,
-                    &request.tiles,
-                    provenance,
-                    (!repo_uri.is_empty()).then_some(repo_uri),
-                    (!snapshot_id.is_empty()).then_some(snapshot_id),
-                ));
+                    .map_err(|error| {
+                        BackendError::typed(
+                            FailKind::InvalidArgument(error.to_string()),
+                            "invalid ZarrChunk Icechunk selector",
+                        )
+                    })?;
+                    let padded_bbox = omo_engine::icechunk::pad_bbox_deg(
+                        &omo_engine::map::fetch::clip_bbox(&request.bbox, None, 0.0),
+                        1.0,
+                    );
+                    let (grid, repo_uri, snapshot_id) =
+                        self.fetch_zarr_chunk_grid(source_hash, &slice, &padded_bbox)?;
+                    payloads.extend(sample_regular_grid_tile_payloads(
+                        &grid,
+                        &request.tiles,
+                        provenance,
+                        (!repo_uri.is_empty()).then_some(repo_uri),
+                        (!snapshot_id.is_empty()).then_some(snapshot_id),
+                    ));
+                }
             }
             DataSourceSpec::OmField { .. } => {
                 return Err(BackendError::typed(
@@ -1114,12 +2559,10 @@ impl EngineBackend {
                                     )
                                 })
                                 .unwrap_or_else(|| {
-                                    let kind_label = if field.source_layout
-                                        == omo_protocol::map::SourceLayout::Icechunk
-                                    {
-                                        "zarr_chunk"
-                                    } else {
-                                        "om_field"
+                                    let kind_label = match field.source_layout {
+                                        omo_protocol::map::SourceLayout::Icechunk => "zarr_chunk",
+                                        omo_protocol::map::SourceLayout::ZarrStatistics => "zarr_statistics",
+                                        _ => "om_field",
                                     };
                                     (
                                         content_sha.clone(),
@@ -1143,8 +2586,11 @@ impl EngineBackend {
                                     "alpha_zero_px": 0u64,
                                 },
                             });
-                            if field.source_layout == omo_protocol::map::SourceLayout::Icechunk
-                                && let Some(obj) = meta.as_object_mut()
+                            if matches!(
+                                field.source_layout,
+                                omo_protocol::map::SourceLayout::Icechunk
+                                    | omo_protocol::map::SourceLayout::ZarrStatistics
+                            ) && let Some(obj) = meta.as_object_mut()
                             {
                                 if !field.source_object.is_empty() {
                                     obj.insert(
@@ -1153,10 +2599,7 @@ impl EngineBackend {
                                     );
                                 }
                                 if let Some(version) = &field.object_version {
-                                    obj.insert(
-                                        "object_version".into(),
-                                        serde_json::json!(version),
-                                    );
+                                    obj.insert("object_version".into(), serde_json::json!(version));
                                     obj.insert("snapshot_id".into(), serde_json::json!(version));
                                 }
                             }
@@ -1216,50 +2659,95 @@ impl EngineBackend {
                                 variable,
                                 selector,
                             } => {
-                                let slice = omo_engine::icechunk::IcechunkZarrSlice::parse(
-                                    &store_url, &variable, &selector,
-                                )
-                                .map_err(|error| {
-                                    BackendError::typed(
-                                        FailKind::InvalidArgument(error.to_string()),
-                                        "invalid ZarrChunk Icechunk selector",
+                                if store_url == omo_protocol::zarr::ZARR_STATISTICS_ROOT {
+                                    let field = self.load_native_zarr_source_field(
+                                        source_id,
+                                        &variable,
+                                        &selector,
+                                        &base.coverage,
+                                    )?;
+                                    let raw = field.values.as_slice();
+                                    let valid_px =
+                                        raw.iter().filter(|value| value.is_finite()).count() as u64;
+                                    let total_px = raw.len() as u64;
+                                    let content_sha = sha256_f32_slice(raw);
+                                    let resampled = resample_values_to_base(
+                                        &base.values,
+                                        &field.values,
+                                        *interp,
+                                    );
+                                    if seen_sources.insert(source_id.clone()) {
+                                        source_metadata.push(serde_json::json!({
+                                            "source_id": source_id,
+                                            "source_hash": desc.source_hash,
+                                            "kind": "zarr_statistics",
+                                            "provenance": desc.provenance,
+                                            "decoder": serde_json::to_value(&desc.decoder)
+                                                .unwrap_or_else(|_| serde_json::json!({})),
+                                            "source_object": field.source_object,
+                                            "object_version": field.object_version,
+                                            "snapshot_id": field.object_version,
+                                            "content_sha256s": [content_sha],
+                                            "decode_stats": {
+                                                "total_px": total_px,
+                                                "valid_px": valid_px,
+                                                "rejected_dist_px": 0u64,
+                                                "rejected_isolated_px": 0u64,
+                                                "alpha_zero_px": 0u64,
+                                            },
+                                        }));
+                                    }
+                                    resampled
+                                } else {
+                                    let slice = omo_engine::icechunk::IcechunkZarrSlice::parse(
+                                        &store_url, &variable, &selector,
                                     )
-                                })?;
-                                let padded =
-                                    omo_engine::icechunk::pad_bbox_deg(&base.coverage, 1.0);
-                                let (grid, repo_uri, snapshot_id) =
-                                    self.fetch_zarr_chunk_grid(&desc.source_hash, &slice, &padded)?;
-                                let valid_px =
-                                    grid.values.iter().filter(|v| v.is_finite()).count() as u64;
-                                let total_px = grid.values.len() as u64;
-                                let content_sha = sha256_f32_slice(&grid.values);
-                                let resampled = resample_values_to_base(
-                                    &base.values,
-                                    &omo_engine::map::GridValues::Regular(grid),
-                                    *interp,
-                                );
-                                if seen_sources.insert(source_id.clone()) {
-                                    source_metadata.push(serde_json::json!({
-                                        "source_id": source_id,
-                                        "source_hash": desc.source_hash,
-                                        "kind": "zarr_chunk",
-                                        "provenance": desc.provenance,
-                                        "decoder": serde_json::to_value(&desc.decoder)
-                                            .unwrap_or_else(|_| serde_json::json!({})),
-                                        "source_object": repo_uri,
-                                        "object_version": snapshot_id,
-                                        "snapshot_id": snapshot_id,
-                                        "content_sha256s": [content_sha],
-                                        "decode_stats": {
-                                            "total_px": total_px,
-                                            "valid_px": valid_px,
-                                            "rejected_dist_px": 0u64,
-                                            "rejected_isolated_px": 0u64,
-                                            "alpha_zero_px": 0u64,
-                                        },
-                                    }));
+                                    .map_err(|error| {
+                                        BackendError::typed(
+                                            FailKind::InvalidArgument(error.to_string()),
+                                            "invalid ZarrChunk Icechunk selector",
+                                        )
+                                    })?;
+                                    let padded =
+                                        omo_engine::icechunk::pad_bbox_deg(&base.coverage, 1.0);
+                                    let (grid, repo_uri, snapshot_id) = self
+                                        .fetch_zarr_chunk_grid(
+                                            &desc.source_hash,
+                                            &slice,
+                                            &padded,
+                                        )?;
+                                    let valid_px =
+                                        grid.values.iter().filter(|v| v.is_finite()).count() as u64;
+                                    let total_px = grid.values.len() as u64;
+                                    let content_sha = sha256_f32_slice(&grid.values);
+                                    let resampled = resample_values_to_base(
+                                        &base.values,
+                                        &omo_engine::map::GridValues::Regular(grid),
+                                        *interp,
+                                    );
+                                    if seen_sources.insert(source_id.clone()) {
+                                        source_metadata.push(serde_json::json!({
+                                            "source_id": source_id,
+                                            "source_hash": desc.source_hash,
+                                            "kind": "zarr_chunk",
+                                            "provenance": desc.provenance,
+                                            "decoder": serde_json::to_value(&desc.decoder)
+                                                .unwrap_or_else(|_| serde_json::json!({})),
+                                            "source_object": repo_uri,
+                                            "object_version": snapshot_id,
+                                            "snapshot_id": snapshot_id,
+                                            "content_sha256s": [content_sha],
+                                            "decode_stats": {
+                                                "total_px": total_px,
+                                                "valid_px": valid_px,
+                                                "rejected_dist_px": 0u64,
+                                                "rejected_isolated_px": 0u64,
+                                                "alpha_zero_px": 0u64,
+                                            },
+                                        }));
+                                    }
+                                    resampled
                                 }
-                                resampled
                             }
                             _ => {
                                 return Err(BackendError::typed(
@@ -1451,6 +2939,68 @@ impl EngineBackend {
         let field = evaluated_field
             .as_ref()
             .or_else(|| field_id.as_deref().and_then(|id| self.fields.get(id)));
+        let mut zarr_export_bindings = Vec::new();
+        if field.is_some_and(|field| {
+            field.source_layout == omo_protocol::map::SourceLayout::ZarrStatistics
+        }) {
+            let id = field_id.as_deref().ok_or_else(|| {
+                BackendError::typed(
+                    FailKind::SourceChanged,
+                    "native Zarr map export is missing its field binding",
+                )
+            })?;
+            zarr_export_bindings.push(self.accepted_zarr_fields.get(id).cloned().ok_or_else(
+                || BackendError::typed(FailKind::SourceChanged, "native Zarr map binding is stale"),
+            )?);
+        }
+        if let Some(overrides) = source_overrides.as_ref() {
+            for source in overrides
+                .iter()
+                .filter(|source| source["kind"] == "zarr_statistics")
+            {
+                let id = source["source_id"].as_str().ok_or_else(|| {
+                    BackendError::typed(
+                        FailKind::SourceChanged,
+                        "native Zarr compute source has no worker binding",
+                    )
+                })?;
+                let binding = self.accepted_zarr_fields.get(id).cloned().ok_or_else(|| {
+                    BackendError::typed(
+                        FailKind::SourceChanged,
+                        "native Zarr compute binding is stale",
+                    )
+                })?;
+                if !zarr_export_bindings
+                    .iter()
+                    .any(|existing: &AcceptedZarrResult| {
+                        existing.selection_id == binding.selection_id
+                    })
+                {
+                    zarr_export_bindings.push(binding);
+                }
+            }
+        }
+        if !zarr_export_bindings.is_empty() {
+            let access = self
+                .zarr
+                .result_access_context()
+                .map_err(zarr_backend_error)?;
+            let principal = access.principal_hash.as_deref().ok_or_else(|| {
+                BackendError::typed(
+                    FailKind::SourceChanged,
+                    "native Zarr map authorization is unavailable",
+                )
+            })?;
+            if zarr_export_bindings
+                .iter()
+                .any(|binding| !binding.permits(self.generation, principal))
+            {
+                return Err(BackendError::typed(
+                    FailKind::SourceChanged,
+                    "native Zarr map export is stale or unauthorized",
+                ));
+            }
+        }
         let composed = compose_export::compose(&req, field, &archives, &mut || {
             cancel.check().map_err(|_| ComposeError::Cancelled)
         })
@@ -1474,11 +3024,75 @@ impl EngineBackend {
         if let (Some(version), Some(map)) = (&report.duckice_version, engine.as_object_mut()) {
             map.insert("duckice_version".into(), serde_json::json!(version));
         }
+        let zarr_sidecar_value = if zarr_export_bindings.is_empty() {
+            None
+        } else {
+            let primary = &zarr_export_bindings[0];
+            let fid = field_id.as_deref().ok_or_else(|| {
+                BackendError::typed(
+                    FailKind::SourceChanged,
+                    "native Zarr map export is missing its field id",
+                )
+            })?;
+            let (entry_id, field_valid_time) = self
+                .fields
+                .peek(fid)
+                .map(|field| (field.entry_id.clone(), field.valid_time_utc.clone()))
+                .ok_or_else(|| {
+                    BackendError::typed(
+                        FailKind::SourceChanged,
+                        "native Zarr map field is no longer retained",
+                    )
+                })?;
+            let (group, metrics, window, reference_time) = {
+                let registered = self
+                    .zarr
+                    .resolve_run(&primary.run_ref, &entry_id)
+                    .map_err(zarr_backend_error)?;
+                (
+                    registered.selection.group,
+                    registered.selection.metrics.clone(),
+                    registered.selection.window.clone(),
+                    registered.manifest.reference_time_utc.clone(),
+                )
+            };
+            let mut unique_objects = std::collections::BTreeMap::new();
+            for binding in &zarr_export_bindings {
+                for object in &binding.object_versions {
+                    unique_objects
+                        .entry((object.key.clone(), object.generation.clone()))
+                        .or_insert_with(|| object.clone());
+                }
+            }
+            let viewport_json = serde_json::to_value(&req.viewport)
+                .map_err(|error| BackendError::new(error.to_string()))?;
+            Some(build_zarr_sidecar_json(
+                omo_worker::zarr::provenance::ZarrProvenanceInput {
+                    manifest_id: primary.manifest_id.clone(),
+                    objects: unique_objects.into_values().collect(),
+                    group,
+                    reference_time_utc: reference_time,
+                    window,
+                    metrics,
+                    metric_units: primary.metric_units.clone(),
+                    valid_times_utc: vec![field_valid_time],
+                    requested_run: "explicit".to_owned(),
+                    checked_at_utc: primary.checked_at_utc.clone(),
+                    sampling: serde_json::json!({
+                        "kind": "regional_map",
+                        "viewport": viewport_json,
+                    }),
+                    transformations: Vec::new(),
+                },
+            )?)
+        };
         let exported_at = omo_protocol::utc::now_utc_rfc3339();
         let stage_reporter = self.stage_reporter.clone();
-        let sha256 = omo_engine::export::export_map_png(
+        let fault_step = test_export_fault_step()?;
+        let sha256 = omo_engine::export::export_map_png_with_zarr(
             &target,
             &composed.png,
+            zarr_sidecar_value,
             |sha| {
                 compose_export::build_sidecar_with_sources(
                     &req,
@@ -1498,7 +3112,31 @@ impl EngineBackend {
                     reporter.set_stage(stage);
                 }
             },
-            |_| Ok(()),
+            |step| {
+                if !zarr_export_bindings.is_empty()
+                    && step != omo_engine::export::ExportStep::SidecarMoved
+                {
+                    let access = self
+                        .zarr
+                        .cached_offline_context()
+                        .map_err(|error| std::io::Error::other(error.to_string()))?;
+                    let Some(principal) = access.principal_hash.as_deref() else {
+                        return Err(std::io::Error::other(
+                            "native Zarr authorization is unavailable",
+                        ));
+                    };
+                    if zarr_export_bindings
+                        .iter()
+                        .any(|binding| !binding.permits(self.generation, principal))
+                    {
+                        return Err(std::io::Error::other(
+                            "native Zarr export authorization changed",
+                        ));
+                    }
+                }
+                terminate_after_export_step(fault_step, step);
+                Ok(())
+            },
         )
         .map_err(|e| BackendError::new(e.to_string()))?;
         Ok(serde_json::json!({
@@ -1516,6 +3154,435 @@ impl EngineBackend {
         if let Some(reporter) = &self.stage_reporter {
             reporter.set_stage(stage);
         }
+    }
+
+    fn sql_references_zarr_data(&self, sql: &str) -> bool {
+        let lower = sql.to_ascii_lowercase();
+        (self.zarr_sql_views_active && lower.contains("station_series"))
+            || self.zarr_parquet_paths.iter().any(|path| {
+                sql.contains(path.as_str()) || sql.contains(&path.replace('\'', "''"))
+            })
+    }
+
+    fn require_zarr_field_display(&mut self, field_id: &str) -> Result<(), BackendError> {
+        let is_zarr = self
+            .fields
+            .peek(field_id)
+            .is_some_and(|field| field.source_layout == omo_protocol::map::SourceLayout::ZarrStatistics);
+        if !is_zarr {
+            return Ok(());
+        }
+        let access = self.zarr.result_access_context().ok();
+        let principal = access
+            .as_ref()
+            .and_then(|access| access.principal_hash.as_deref());
+        let permitted = match (principal, self.accepted_zarr_fields.get(field_id)) {
+            (Some(principal), Some(binding)) => binding.permits(self.generation, principal),
+            _ => false,
+        };
+        if !permitted {
+            self.fields.remove(field_id);
+            self.accepted_zarr_fields.remove(field_id);
+            return Err(BackendError::typed(
+                FailKind::Capability("reauth_required".into()),
+                "Zarr display authorization is no longer valid; verify access online",
+            ));
+        }
+        Ok(())
+    }
+
+    fn with_zarr_store<T>(
+        &mut self,
+        mut operation: impl FnMut(
+            std::sync::Arc<omo_worker::zarr::store::GcsStore>,
+        ) -> Result<T, ZarrOperationError>,
+    ) -> Result<T, BackendError> {
+        use omo_worker::zarr::{
+            service::RequestAuthState, service::ZarrServiceError, store::StoreError,
+        };
+
+        let mut request_auth = RequestAuthState::default();
+        loop {
+            let store = std::sync::Arc::new(
+                self.zarr
+                    .store()
+                    .map_err(zarr_backend_error)?
+                    .with_cancellation(std::sync::Arc::clone(&self.series_cancel)),
+            );
+            match operation(store) {
+                Ok(value) => return Ok(value),
+                Err(ZarrOperationError::Store(StoreError::Unauthorized)) => {
+                    self.zarr
+                        .refresh_after_status(&mut request_auth, 401)
+                        .map_err(zarr_backend_error)?;
+                }
+                Err(ZarrOperationError::Store(StoreError::AccessDenied)) => {
+                    return match self.zarr.refresh_after_status(&mut request_auth, 403) {
+                        Err(error) => Err(zarr_backend_error(error)),
+                        Ok(()) => Err(zarr_backend_error(ZarrServiceError::Store(
+                            StoreError::AccessDenied,
+                        ))),
+                    };
+                }
+                Err(ZarrOperationError::Store(error)) => {
+                    return Err(zarr_backend_error(ZarrServiceError::Store(error)));
+                }
+                Err(ZarrOperationError::Backend(error)) => return Err(error),
+            }
+        }
+    }
+
+    fn reset_zarr_cache_for_principal(&mut self, principal: &str) {
+        if self.zarr_cache_principal.as_deref() != Some(principal) {
+            let switching = self.zarr_cache_principal.is_some();
+            self.zarr_cache = None;
+            self.zarr_cache_principal = Some(principal.to_owned());
+            self.zarr_cache_enabled = false;
+            self.zarr_cache_capacity_bytes =
+                omo_worker::zarr::cache::MAX_CAPACITY_BYTES as u64;
+            self.zarr_cache_epoch = 0;
+            if switching {
+                self.zarr_loaded_groups.clear();
+                self.zarr_shard_objects.clear();
+            }
+            self.zarr_shard_index_cache.clear();
+        }
+    }
+
+    fn zarr_cache_for(
+        &mut self,
+        access: &omo_worker::zarr::auth::AccessContext,
+    ) -> Option<std::sync::Arc<omo_worker::zarr::cache::BlockCache>> {
+        use omo_worker::zarr::cache::BlockCache;
+
+        let data_dir = self.bootstrap_config.as_ref()?.data_dir.clone();
+        let principal = access.principal_hash.as_deref()?;
+        self.reset_zarr_cache_for_principal(principal);
+        if self.zarr_cache.is_none()
+            && let Ok((cache, enabled, capacity_bytes)) =
+                BlockCache::open_for_principal(&data_dir, principal)
+        {
+            self.zarr_cache_epoch = cache.epoch();
+            self.zarr_cache_enabled = enabled;
+            self.zarr_cache_capacity_bytes = capacity_bytes;
+            self.zarr_cache = Some(std::sync::Arc::new(cache));
+        }
+        self.zarr_cache.clone()
+    }
+
+    fn series_zarr(
+        &mut self,
+        request: SeriesRequest,
+        stations: &[omo_engine::series::Station],
+        started: Instant,
+    ) -> Result<Value, BackendError> {
+        use omo_protocol::{
+            series::{EffectiveWindow, SeriesResultBody, ZarrResultDetails},
+            zarr::RunRef,
+        };
+        use omo_worker::zarr::{manifest::build_manifest, run::derive_selection_id};
+
+        let catalog = self
+            .archive_catalog
+            .as_ref()
+            .ok_or("engine catalog is unavailable")?;
+        let catalog_version = catalog.version.clone();
+        let entry = catalog
+            .entries
+            .iter()
+            .find(|entry| entry.id == request.catalog_entry.id)
+            .cloned()
+            .ok_or_else(|| {
+                BackendError::typed(
+                    FailKind::InvalidArgument("unknown Zarr catalog entry".into()),
+                    "unknown Zarr catalog entry",
+                )
+            })?;
+        if entry != request.catalog_entry {
+            return Err(BackendError::typed(
+                FailKind::InvalidArgument(
+                    "Zarr catalog entry does not match the worker catalog".into(),
+                ),
+                "Zarr catalog entry does not match the worker catalog",
+            ));
+        }
+        if request.catalog_version != catalog_version {
+            return Err(BackendError::typed(
+                FailKind::SourceChanged,
+                "Zarr catalog version changed before the request",
+            ));
+        }
+
+        let registered = match request.zarr.as_ref().and_then(|zarr| zarr.run_ref.as_ref()) {
+            Some(run_ref) => Some(
+                self.zarr
+                    .resolve_run(&run_ref.0, &entry.id)
+                    .map_err(zarr_backend_error)?
+                    .clone(),
+            ),
+            None => None,
+        };
+        self.report_stage("planning");
+        let cancellation = std::sync::Arc::clone(&self.series_cancel);
+        let access = self
+            .zarr
+            .verified_access_context()
+            .map_err(zarr_backend_error)?;
+        let cache = self.zarr_cache_for(&access);
+        let group = entry
+            .zarr_layout
+            .as_ref()
+            .map(|layout| layout.group)
+            .ok_or_else(|| {
+                BackendError::typed(
+                    FailKind::InvalidArgument("catalog entry is not a Zarr source".into()),
+                    "catalog entry is not a Zarr source",
+                )
+            })?;
+        let principal = access.principal_hash.clone().ok_or_else(|| {
+            zarr_backend_error(omo_worker::zarr::service::ZarrServiceError::Authentication(
+                omo_worker::zarr::auth::AuthError::IdentityUnverified,
+            ))
+        })?;
+        let catalog_store = std::sync::Arc::new(
+            self.zarr
+                .store()
+                .map_err(zarr_backend_error)?
+                .with_cancellation(std::sync::Arc::clone(&self.series_cancel)),
+        );
+        let catalog_started = Instant::now();
+        let catalog_metadata_before = catalog_store.metadata_traffic_bytes();
+        let (loaded_group, catalog_parts, group_cache_hit) = zarr_session_group(
+            &mut self.zarr_loaded_groups,
+            &catalog_store,
+            group,
+            &principal,
+        )
+        .map_err(ZarrOperationError::into_backend)?;
+        let catalog_ms = catalog_started.elapsed().as_millis() as u64;
+        let catalog_metadata_bytes = catalog_store
+            .metadata_traffic_bytes()
+            .saturating_sub(catalog_metadata_before);
+        let shard_index_cache = std::sync::Arc::clone(&self.zarr_shard_index_cache);
+        let read_result = self.with_zarr_store(|store| {
+            read_zarr_series(ZarrSeriesReadContext {
+                store,
+                request: &request,
+                entry: &entry,
+                stations,
+                registered: registered.as_ref(),
+                cancellation: cancellation.as_ref(),
+                cache: cache.clone(),
+                access: &access,
+                loaded_group: std::sync::Arc::clone(&loaded_group),
+                catalog_parts: std::sync::Arc::clone(&catalog_parts),
+                shard_index_cache: std::sync::Arc::clone(&shard_index_cache),
+                group_cache_hit,
+                catalog_ms,
+                catalog_metadata_bytes,
+            })
+        });
+        if let Err(error) = &read_result {
+            if matches!(error.kind, Some(FailKind::SourceChanged)) {
+                self.zarr_loaded_groups
+                    .remove(&(principal.clone(), group.as_str().to_owned()));
+                self.zarr_shard_objects.clear();
+                self.zarr_shard_index_cache.clear();
+            }
+        }
+        let read = read_result?;
+        self.series_cancel.check().map_err(map_series_error)?;
+
+        let manifest = if let Some(registered) = &registered {
+            registered.manifest.clone()
+        } else {
+            build_manifest(
+                read.selection.group,
+                read.run.reference_time_utc.clone(),
+                read.metrics.clone(),
+                read.metadata_objects.clone(),
+                omo_protocol::utc::now_utc_rfc3339(),
+            )
+            .map_err(|error| {
+                BackendError::typed(
+                    FailKind::Query("cannot build Zarr version manifest".into()),
+                    format!("cannot build Zarr version manifest: {error}"),
+                )
+            })?
+        };
+        let run_ref_value = match request.zarr.as_ref().and_then(|zarr| zarr.run_ref.as_ref()) {
+            Some(run_ref) => run_ref.0.clone(),
+            None => self
+                .zarr
+                .register_run(entry.id.clone(), read.selection.clone(), manifest.clone())
+                .map_err(zarr_backend_error)?,
+        };
+        let target_versions = read
+            .target_objects
+            .iter()
+            .map(|object| &object.version)
+            .collect::<Vec<_>>();
+        let identity = serde_json::to_vec(&(
+            request.stations_sha256.as_str(),
+            request.max_distance_m,
+            &read.selection,
+            target_versions,
+        ))
+        .map_err(|error| error.to_string())?;
+        let selection_id = derive_selection_id(&RunRef(run_ref_value.clone()), &identity);
+        let output_rows = read.rows.len();
+        let total_bytes = read
+            .index_bytes
+            .checked_add(read.payload_bytes)
+            .ok_or_else(|| {
+                BackendError::typed(
+                    FailKind::BudgetExceeded("Zarr byte accounting overflow".into()),
+                    "Zarr byte accounting overflow",
+                )
+            })?;
+        let duration_ms = started.elapsed().as_millis() as u64;
+
+        let accepted_principal = self
+            .zarr
+            .verified_access_context()
+            .map_err(zarr_backend_error)?
+            .principal_hash
+            .ok_or_else(|| {
+                zarr_backend_error(omo_worker::zarr::service::ZarrServiceError::Authentication(
+                    omo_worker::zarr::auth::AuthError::IdentityUnverified,
+                ))
+            })?;
+        self.report_stage("writing");
+        let result_ref = omo_engine::series::schema::write_series_arrow(
+            &read.rows,
+            self.generation,
+            request.limits,
+            &self.result_root,
+            &request.result_id,
+        )
+        .map_err(map_series_error)?;
+        let matches_ref = write_matches_arrow(
+            &read.matches,
+            self.generation,
+            request.limits,
+            &self.result_root,
+            &request.result_id,
+        )
+        .map_err(map_series_error)?;
+        let conn = self.conn.as_ref().ok_or("engine is not bootstrapped")?;
+        let parquet_path = write_series_parquet(
+            conn,
+            &read.rows,
+            self.generation,
+            &self.result_root,
+            &request.result_id,
+        )
+        .map_err(map_series_error)?;
+        let parquet_lit = quote_sql_literal(&parquet_path.to_string_lossy());
+        self.zarr_parquet_paths
+            .insert(parquet_path.to_string_lossy().into_owned());
+        self.zarr_derived_results.remove(&request.result_id);
+        self.query_by_result.insert(
+            request.result_id.clone(),
+            QueryInfo {
+                sql: format!("SELECT * FROM read_parquet({parquet_lit})"),
+                rows: output_rows as u64,
+            },
+        );
+        let valid_times_utc: Vec<String> = {
+            let mut times = std::collections::BTreeSet::new();
+            for row in &read.rows {
+                times.insert(row.valid_time_utc.clone());
+            }
+            times.into_iter().collect()
+        };
+        let requested_run = if matches!(
+            &request.run,
+            omo_protocol::series::RunSelector::Explicit { .. }
+        ) {
+            "explicit".to_owned()
+        } else {
+            "latest_complete".to_owned()
+        };
+        let accepted = AcceptedZarrResult {
+            generation: self.generation,
+            principal_hash: accepted_principal,
+            run_ref: run_ref_value.clone(),
+            manifest_id: manifest.manifest_id.clone(),
+            selection_id: selection_id.0.clone(),
+            checked_at_utc: manifest.checked_at_utc.clone(),
+            object_versions: manifest.objects.clone(),
+            metric_units: read.metric_units.clone(),
+            complete: !result_ref.truncated,
+            sql_context: Some(ZarrSqlContext {
+                group: read.selection.group.clone(),
+                reference_time_utc: read.run.reference_time_utc.clone(),
+                metrics: read.metrics.clone(),
+                metric_units: read.metric_units.clone(),
+                window: read.selection.window.clone(),
+                valid_times_utc,
+                requested_run,
+            }),
+        };
+        self.accepted_zarr_results
+            .insert(request.result_id.clone(), accepted);
+        let plot_artifact = create_plot_artifact(&result_ref, &self.result_root)
+            .map_err(|error| error.to_string())?;
+        let details = ZarrResultDetails {
+            run_ref: Some(RunRef(run_ref_value)),
+            selection_id: Some(selection_id),
+            metrics: read.metrics,
+            metric_units: read.metric_units,
+            manifest_id: Some(manifest.manifest_id),
+            skipped: read.skipped,
+        };
+        let result_body = SeriesResultBody {
+            result_ref: serde_json::to_value(&result_ref).map_err(|error| error.to_string())?,
+            parquet_path: parquet_path.to_string_lossy().into_owned(),
+            matches_ref: serde_json::to_value(&matches_ref).map_err(|error| error.to_string())?,
+            plot_ref: plot_artifact
+                .reference
+                .as_ref()
+                .map(serde_json::to_value)
+                .transpose()
+                .map_err(|error| error.to_string())?,
+            run: read.run,
+            effective_window: EffectiveWindow {
+                requested: [read.selection.window.start_h, read.selection.window.end_h],
+                effective: [read.selection.window.start_h, read.selection.window.end_h],
+                truncated: false,
+            },
+            plan: omo_protocol::series::ZARR_STATISTICS_LAYOUT_KIND.to_owned(),
+            zarr: Some(details),
+            scan_metrics: serde_json::json!({
+                "index_bytes": read.index_bytes,
+                "payload_bytes": read.payload_bytes,
+                "metadata_bytes": read.metadata_bytes,
+                "validation_bytes": read.validation_bytes,
+                "extra_bytes": read.extra_bytes,
+                "failed_bytes": read.failed_bytes,
+                "bytes_read": total_bytes,
+                "range_requests": read.range_requests,
+                "unique_blocks": read.unique_blocks,
+                "reused_blocks": read.reused_blocks,
+                "attempts": read.scheduler_attempts,
+                "retries": read.scheduler_retries,
+                "elapsed_ms": duration_ms,
+                "group_cache_hit": read.group_cache_hit,
+                "catalog_ms": read.catalog_ms,
+                "resolve_ms": read.resolve_ms,
+                "chunk_read_ms": read.chunk_read_ms,
+                "scheduler_attempts": read.scheduler_attempts,
+                "scheduler_retries": read.scheduler_retries,
+                "max_working_set_bytes": read.max_working_set_bytes,
+                "duration_ms": duration_ms,
+                "matched_stations": read.matches.iter().filter(|matched| matched.status == plan_g::MatchStatus::Matched).count(),
+                "total_stations": read.matches.len(),
+                "rows": output_rows,
+                "result_truncated": result_ref.truncated,
+            }),
+        };
+        serde_json::to_value(result_body).map_err(|error| error.to_string().into())
     }
 
     fn series_icechunk(
@@ -1589,8 +3656,8 @@ impl EngineBackend {
         self.series_cancel.check().map_err(map_series_error)?;
 
         forecast_run.object_url = output.resolved_repo_uri.clone();
-        forecast_run.meta_etag = (!output.resolved_snapshot_id.is_empty())
-            .then(|| output.resolved_snapshot_id.clone());
+        forecast_run.meta_etag =
+            (!output.resolved_snapshot_id.is_empty()).then(|| output.resolved_snapshot_id.clone());
         if !output.observed_valid_times.is_empty() {
             forecast_run.valid_times = output.observed_valid_times.clone();
         }
@@ -1649,6 +3716,7 @@ impl EngineBackend {
             run: forecast_run,
             effective_window: eff_window,
             plan: "Icechunk".to_owned(),
+            zarr: None,
             scan_metrics: serde_json::json!({
                 "snapshot_id": output.resolved_snapshot_id,
                 "repo_uri": output.resolved_repo_uri,
@@ -1666,13 +3734,283 @@ impl EngineBackend {
     }
 }
 
+impl EngineBackend {
+    fn resolve_zarr_run(&mut self, request: ResolveRunRequest) -> Result<Value, BackendError> {
+        use omo_protocol::{
+            series::{ResolveRunResult, ZarrResultDetails},
+            zarr::{ZarrLeadWindow, ZarrSelection},
+        };
+        use omo_worker::zarr::{
+            catalog,
+            manifest::build_manifest,
+            remote_catalog::load_group,
+            run::{self, EvidenceError},
+        };
+
+        let catalog = self
+            .archive_catalog
+            .as_ref()
+            .ok_or("engine catalog is unavailable")?;
+        let entry = catalog
+            .entries
+            .iter()
+            .find(|entry| entry.id == request.entry.id)
+            .cloned()
+            .ok_or_else(|| {
+                BackendError::typed(
+                    FailKind::InvalidArgument("unknown Zarr catalog entry".into()),
+                    "unknown Zarr catalog entry",
+                )
+            })?;
+        if entry != request.entry {
+            return Err(BackendError::typed(
+                FailKind::InvalidArgument(
+                    "Zarr catalog entry does not match the worker catalog".into(),
+                ),
+                "Zarr catalog entry does not match the worker catalog",
+            ));
+        }
+        let layout = entry.zarr_layout.as_ref().ok_or_else(|| {
+            BackendError::typed(
+                FailKind::InvalidArgument("catalog entry is not a Zarr statistics source".into()),
+                "catalog entry is not a Zarr statistics source",
+            )
+        })?;
+        let zarr_request = request.zarr_selection.ok_or_else(|| {
+            BackendError::typed(
+                FailKind::InvalidArgument(
+                    "Zarr run resolution requires metrics and a lead window".into(),
+                ),
+                "Zarr run resolution requires metrics and a lead window",
+            )
+        })?;
+        if zarr_request.run != request.run {
+            return Err(BackendError::typed(
+                FailKind::InvalidArgument("Zarr run selectors disagree".into()),
+                "Zarr run selectors disagree",
+            ));
+        }
+        let selection = ZarrSelection {
+            group: layout.group,
+            metrics: zarr_request.metrics,
+            window: zarr_request.window,
+        };
+        selection.validate(u32::MAX).map_err(|error| {
+            BackendError::typed(
+                FailKind::InvalidArgument("invalid Zarr run selection".into()),
+                format!("invalid Zarr run selection: {error}"),
+            )
+        })?;
+        let group = layout.group;
+        let (selection, run, manifest, metric_units, skipped) = self.with_zarr_store(|store| {
+            let loaded = load_group(store, group).map_err(zarr_catalog_operation_error)?;
+            let (available_metrics, candidates, skipped_arrays) =
+                catalog::parse_group(&loaded.metadata).map_err(|error| {
+                    ZarrOperationError::Backend(BackendError::typed(
+                        FailKind::Query("Zarr catalog metadata is invalid".into()),
+                        format!("Zarr catalog metadata is invalid: {error}"),
+                    ))
+                })?;
+            let evidence = |_: &omo_worker::zarr::catalog::CandidateRun,
+                            _: &[omo_protocol::zarr::ZarrMetric],
+                            _: ZarrLeadWindow|
+             -> Result<(), EvidenceError> { Ok(()) };
+            let resolved = run::resolve(
+                &selection,
+                &request.run,
+                &candidates,
+                &available_metrics,
+                &evidence,
+            )
+            .map_err(|error| ZarrOperationError::Backend(zarr_resolve_backend_error(error)))?;
+            let candidate = candidates
+                .iter()
+                .find(|candidate| candidate.reference_time_utc == resolved.reference_time_utc)
+                .ok_or_else(|| {
+                    ZarrOperationError::Backend(BackendError::typed(
+                        FailKind::Query("resolved Zarr run disappeared from the catalog".into()),
+                        "resolved Zarr run disappeared from the catalog",
+                    ))
+                })?;
+            let root_generation = loaded
+                .object_versions
+                .iter()
+                .find(|version| version.key == "zarr/predictions.zarr/zarr.json")
+                .map(|version| version.generation.clone());
+            let run = zarr_forecast_run(candidate, root_generation)
+                .map_err(ZarrOperationError::Backend)?;
+            let manifest = build_manifest(
+                selection.group,
+                run.reference_time_utc.clone(),
+                selection.metrics.clone(),
+                loaded.object_versions.clone(),
+                omo_protocol::utc::now_utc_rfc3339(),
+            )
+            .map_err(|error| {
+                ZarrOperationError::Backend(BackendError::typed(
+                    FailKind::Query("cannot build Zarr version manifest".into()),
+                    format!("cannot build Zarr version manifest: {error}"),
+                ))
+            })?;
+            let metric_units = zarr_metric_units(&loaded.metadata, &selection.metrics)
+                .map_err(ZarrOperationError::Backend)?;
+            let skipped = skipped_arrays
+                .iter()
+                .map(|array| format!("{}: {}", array.array_name, array.reason))
+                .chain(resolved.skipped.iter().map(|candidate| {
+                    format!("{}: {:?}", candidate.reference_time_utc, candidate.reason)
+                }))
+                .collect::<Vec<_>>();
+            Ok((selection.clone(), run, manifest, metric_units, skipped))
+        })?;
+        let run_ref = omo_protocol::zarr::RunRef(
+            self.zarr
+                .register_run(entry.id.clone(), selection.clone(), manifest.clone())
+                .map_err(zarr_backend_error)?,
+        );
+        let result = ResolveRunResult {
+            run,
+            zarr: Some(ZarrResultDetails {
+                run_ref: Some(run_ref),
+                selection_id: None,
+                metrics: selection.metrics,
+                metric_units,
+                manifest_id: Some(manifest.manifest_id),
+                skipped,
+            }),
+        };
+        serde_json::to_value(result).map_err(|error| error.to_string().into())
+    }
+
+    fn catalog_check_zarr(&mut self, request: CatalogCheckRequest) -> Result<Value, BackendError> {
+        use omo_protocol::series::{
+            CatalogCheckResult, Readiness, ResolveRunRequest, ResolveRunResult,
+            ZarrDiscoverRequest, ZarrDiscoverResult, ZarrResultDetails,
+        };
+
+        let entry_id = request.entry.id.clone();
+        let catalog = self
+            .archive_catalog
+            .as_ref()
+            .ok_or("engine catalog is unavailable")?;
+        let entry = catalog
+            .entries
+            .iter()
+            .find(|entry| entry.id == entry_id)
+            .cloned()
+            .ok_or_else(|| {
+                BackendError::typed(
+                    FailKind::InvalidArgument("unknown Zarr catalog entry".into()),
+                    "unknown Zarr catalog entry",
+                )
+            })?;
+        if entry != request.entry {
+            return Err(BackendError::typed(
+                FailKind::InvalidArgument(
+                    "Zarr catalog entry does not match the worker catalog".into(),
+                ),
+                "Zarr catalog entry does not match the worker catalog",
+            ));
+        }
+
+        let (readiness, details) = if let Some(selection) = request.zarr_selection {
+            let resolved: ResolveRunResult =
+                serde_json::from_value(self.resolve_zarr_run(ResolveRunRequest {
+                    entry,
+                    run: selection.run.clone(),
+                    zarr_selection: Some(selection),
+                })?)
+                .map_err(|error| {
+                    BackendError::typed(
+                        FailKind::Query("Zarr run resolution response is invalid".into()),
+                        format!("Zarr run resolution response is invalid: {error}"),
+                    )
+                })?;
+            (
+                Readiness::Ready { run: resolved.run },
+                resolved.zarr.unwrap_or(ZarrResultDetails {
+                    run_ref: None,
+                    selection_id: None,
+                    metrics: Vec::new(),
+                    metric_units: Vec::new(),
+                    manifest_id: None,
+                    skipped: Vec::new(),
+                }),
+            )
+        } else {
+            let discovery: ZarrDiscoverResult = serde_json::from_value(
+                self.zarr_discover(
+                    &serde_json::to_value(ZarrDiscoverRequest {
+                        entry_id: entry_id.clone(),
+                        run: None,
+                        window: None,
+                        metrics: None,
+                        cursor: None,
+                    })
+                    .map_err(|error| error.to_string())?,
+                )?,
+            )
+            .map_err(|error| {
+                BackendError::typed(
+                    FailKind::Query("Zarr catalog response is invalid".into()),
+                    format!("Zarr catalog response is invalid: {error}"),
+                )
+            })?;
+            let readiness = discovery
+                .runs
+                .first()
+                .map(|candidate| Readiness::Ready {
+                    run: candidate.run.clone(),
+                })
+                .unwrap_or_else(|| Readiness::NotReady {
+                    reason: omo_protocol::series::NotReadyReason::NoCompleteRun,
+                    detail: "no processed Zarr run with valid metadata is available".into(),
+                });
+            let details = ZarrResultDetails {
+                run_ref: None,
+                selection_id: None,
+                metrics: discovery.metrics,
+                metric_units: discovery.metric_units,
+                manifest_id: None,
+                skipped: discovery.skipped,
+            };
+            (readiness, details)
+        };
+        serde_json::to_value(CatalogCheckResult {
+            entry_id,
+            readiness,
+            zarr: Some(details),
+        })
+        .map_err(|error| error.to_string().into())
+    }
+}
+
 impl WorkerBackend for EngineBackend {
     fn set_generation(&mut self, generation: u64) {
+        if self.generation != generation
+            && let Some(conn) = self.conn.as_ref()
+        {
+            clear_sql_views(conn);
+        }
         self.local_http = None;
         self.local_http_handle = None;
         self.generation = generation;
+        self.query_by_result.clear();
+        self.accepted_zarr_results.clear();
+        self.accepted_zarr_fields.clear();
+        self.zarr_derived_results.clear();
+        self.active_zarr_sql_binding = None;
+        self.zarr_sql_views_active = false;
+        self.zarr_loaded_groups.clear();
+        self.zarr_shard_objects.clear();
+        self.zarr_shard_index_cache.clear();
+        self.zarr.set_generation(generation);
         self.block_arena = None;
         self.block_sequence = 0;
+    }
+
+    fn ready_capabilities(&self) -> Value {
+        self.zarr.ready_capabilities()
     }
 
     fn ready_metadata(&self) -> Value {
@@ -1685,7 +4023,30 @@ impl WorkerBackend for EngineBackend {
     }
 
     fn set_stage_reporter(&mut self, reporter: Option<StageReporter>) {
-        self.stage_reporter = reporter;
+        self.stage_reporter = reporter.clone();
+        let listener = reporter.map(|reporter| {
+            std::sync::Arc::new(move |notice| {
+                use omo_worker::zarr::scheduler::SchedulerNotice;
+                let stage = reporter.current_stage();
+                match notice {
+                    SchedulerNotice::RateLimited { retry_after_ms } => reporter.set_details(
+                        stage,
+                        serde_json::json!({
+                            "zarr_state": "rate_limited",
+                            "retry_after_ms": retry_after_ms,
+                        }),
+                    ),
+                    SchedulerNotice::Retrying => reporter.set_details(
+                        stage,
+                        serde_json::json!({ "zarr_state": "retrying" }),
+                    ),
+                    SchedulerNotice::Resumed => reporter.set_stage(stage),
+                }
+            }) as std::sync::Arc<
+                dyn Fn(omo_worker::zarr::scheduler::SchedulerNotice) + Send + Sync,
+            >
+        });
+        omo_worker::zarr::store::shared_scheduler().set_listener(listener);
     }
 
     fn bootstrap(&mut self, config: &Value, diagnostics: &mut dyn Write) -> Result<Value, String> {
@@ -1697,6 +4058,7 @@ impl WorkerBackend for EngineBackend {
             || std::env::var("OMO_OFFLINE")
                 .ok()
                 .is_some_and(|value| value == "1" || value.eq_ignore_ascii_case("true"));
+        self.zarr.set_network_enabled(false);
         let tile_proxy = std::sync::Arc::new(
             omo_worker::proxy::TileProxy::open(
                 &config.data_dir,
@@ -1714,6 +4076,8 @@ impl WorkerBackend for EngineBackend {
         }
         self.bootstrap_config = Some(config.clone());
         let mut conn = open_bootstrapped(config.clone()).map_err(|e| e.to_string())?;
+        self.zarr
+            .set_network_enabled(!offline && conn.capabilities().remote);
         let recovered = omo_engine::snapshot::recover_snapshot_staging(&config.data_dir)
             .map_err(|e| e.to_string())?;
         writeln!(
@@ -1756,7 +4120,9 @@ impl WorkerBackend for EngineBackend {
     fn query(&mut self, body: &Value) -> Result<Value, BackendError> {
         let started = Instant::now();
         self.report_stage("reading");
-        let conn = self.conn.as_ref().ok_or("engine is not bootstrapped")?;
+        if self.conn.is_none() {
+            return Err("engine is not bootstrapped".into());
+        }
         let sql = body
             .get("sql")
             .and_then(Value::as_str)
@@ -1776,6 +4142,37 @@ impl WorkerBackend for EngineBackend {
             Some("job") => QueryPurpose::Job,
             _ => return Err("query purpose must be preview or job".into()),
         };
+        if self.accepted_zarr_results.contains_key(id)
+            || self.zarr_derived_results.contains_key(id)
+        {
+            return Err(BackendError::typed(
+                FailKind::InvalidArgument("result_id belongs to a protected result".into()),
+                "result_id collision with a bound result",
+            ));
+        }
+        let references_zarr = self.sql_references_zarr_data(sql);
+        let zarr_principal = if references_zarr {
+            match self.zarr.result_access_context() {
+                Ok(access) => match access.principal_hash.clone() {
+                    Some(principal) => Some(principal),
+                    None => {
+                        self.invalidate_zarr_bindings();
+                        return Err(zarr_backend_error(
+                            omo_worker::zarr::service::ZarrServiceError::Authentication(
+                                omo_worker::zarr::auth::AuthError::IdentityUnverified,
+                            ),
+                        ));
+                    }
+                },
+                Err(error) => {
+                    self.invalidate_zarr_bindings();
+                    return Err(zarr_backend_error(error));
+                }
+            }
+        } else {
+            None
+        };
+        let conn = self.conn.as_ref().ok_or("engine is not bootstrapped")?;
         let result = execute_query(conn, sql, purpose, limits, &self.result_root, id)
             .map_err(|e| e.to_string())?;
         let rows = result.rows;
@@ -1800,6 +4197,7 @@ impl WorkerBackend for EngineBackend {
                     .map(|meta| meta.len())
                     .unwrap_or(0)
             });
+        let result_path_string = result.path.to_string_lossy().into_owned();
         let result_ref = serde_json::to_value(result).map_err(|e| e.to_string())?;
         let plot_ref = plot
             .as_ref()
@@ -1814,6 +4212,21 @@ impl WorkerBackend for EngineBackend {
                 rows,
             },
         );
+        if let Some(principal) = zarr_principal {
+            let source = self
+                .active_zarr_sql_binding
+                .clone()
+                .filter(|binding| binding.permits(self.generation, &principal));
+            self.zarr_derived_results.insert(
+                id.to_owned(),
+                ZarrDerivedBinding {
+                    principal_hash: principal,
+                    source,
+                    transformations: vec!["SQL query over local Zarr station_series".to_owned()],
+                },
+            );
+            self.zarr_parquet_paths.insert(result_path_string);
+        }
         Ok(serde_json::json!({
             "result_ref": result_ref,
             "plot_ref": plot_ref,
@@ -2244,10 +4657,205 @@ impl WorkerBackend for EngineBackend {
         }
     }
 
+    fn zarr_discover(&mut self, body: &Value) -> Result<Value, BackendError> {
+        use omo_protocol::series::{ZarrCandidateRun, ZarrDiscoverRequest, ZarrDiscoverResult};
+        use omo_worker::zarr::catalog;
+
+        let request: ZarrDiscoverRequest =
+            serde_json::from_value(body.clone()).map_err(|error| {
+                BackendError::typed(
+                    FailKind::InvalidArgument("invalid Zarr discovery request".into()),
+                    format!("invalid Zarr discovery request: {error}"),
+                )
+            })?;
+        let catalog = self
+            .archive_catalog
+            .as_ref()
+            .ok_or("engine catalog is unavailable")?;
+        let entry = catalog
+            .entries
+            .iter()
+            .find(|entry| entry.id == request.entry_id)
+            .cloned()
+            .ok_or_else(|| {
+                BackendError::typed(
+                    FailKind::InvalidArgument("unknown Zarr catalog entry".into()),
+                    "unknown Zarr catalog entry",
+                )
+            })?;
+        let group = entry
+            .zarr_layout
+            .as_ref()
+            .map(|layout| layout.group)
+            .ok_or_else(|| {
+                BackendError::typed(
+                    FailKind::InvalidArgument(
+                        "catalog entry is not a Zarr statistics source".into(),
+                    ),
+                    "catalog entry is not a Zarr statistics source",
+                )
+            })?;
+        let catalog_version = catalog.version.clone();
+
+        let (discovery, loaded, catalog_parts) = self.with_zarr_store(|store| {
+            let loaded = std::sync::Arc::new(
+                omo_worker::zarr::remote_catalog::load_group(store, group)
+                    .map_err(zarr_catalog_operation_error)?,
+            );
+            let (available_metrics, candidates, skipped_arrays) =
+                catalog::parse_group(&loaded.metadata).map_err(|error| {
+                    ZarrOperationError::Backend(BackendError::typed(
+                        FailKind::Query("Zarr catalog metadata is invalid".into()),
+                        format!("Zarr catalog metadata is invalid: {error}"),
+                    ))
+                })?;
+            let selection = request
+                .validate_for_entry(&entry, &available_metrics)
+                .map_err(|error| {
+                    ZarrOperationError::Backend(BackendError::typed(
+                        FailKind::InvalidArgument("invalid Zarr discovery selection".into()),
+                        format!("invalid Zarr discovery selection: {error}"),
+                    ))
+                })?;
+            let page = catalog::paginate(
+                group,
+                selection.as_ref().map(|selected| &selected.selection),
+                &catalog_version,
+                &available_metrics,
+                &skipped_arrays,
+                &candidates,
+                request.cursor.as_deref(),
+                catalog::MAX_RUNS_PER_PAGE,
+            )
+            .map_err(|error| {
+                ZarrOperationError::Backend(BackendError::typed(
+                    FailKind::InvalidArgument("invalid Zarr catalog cursor or selection".into()),
+                    format!("invalid Zarr catalog cursor or selection: {error}"),
+                ))
+            })?;
+            let root_generation = loaded
+                .object_versions
+                .iter()
+                .find(|version| version.key == "zarr/predictions.zarr/zarr.json")
+                .map(|version| version.generation.clone());
+            let runs = page
+                .runs
+                .iter()
+                .map(|candidate| {
+                    Ok(ZarrCandidateRun {
+                        run: zarr_forecast_run(candidate, root_generation.clone())
+                            .map_err(ZarrOperationError::Backend)?,
+                        run_ref: None,
+                    })
+                })
+                .collect::<Result<Vec<_>, ZarrOperationError>>()?;
+            let metric_units = zarr_metric_units(&loaded.metadata, &page.metrics)
+                .map_err(ZarrOperationError::Backend)?;
+            let mut skipped = page
+                .skipped_arrays
+                .iter()
+                .map(|array| format!("{}: {}", array.array_name, array.reason))
+                .collect::<Vec<_>>();
+            let readiness = if let Some(selected) = selection.as_ref() {
+                use omo_protocol::series::{NotReadyReason, Readiness};
+                use omo_worker::zarr::run::{self, EvidenceError, ResolveError};
+                let evidence = |_: &omo_worker::zarr::catalog::CandidateRun,
+                                _: &[omo_protocol::zarr::ZarrMetric],
+                                _: omo_protocol::zarr::ZarrLeadWindow|
+                 -> Result<(), EvidenceError> { Ok(()) };
+                match run::resolve(
+                    &selected.selection,
+                    &selected.run,
+                    &candidates,
+                    &available_metrics,
+                    &evidence,
+                ) {
+                    Ok(resolved) => {
+                        skipped.extend(resolved.skipped.iter().map(|candidate| {
+                            format!("{}: {:?}", candidate.reference_time_utc, candidate.reason)
+                        }));
+                        let Some(candidate) = candidates.iter().find(|candidate| {
+                            candidate.reference_time_utc == resolved.reference_time_utc
+                        }) else {
+                            return Err(ZarrOperationError::Backend(BackendError::typed(
+                                FailKind::Query(
+                                    "resolved Zarr run disappeared from the catalog".into(),
+                                ),
+                                "resolved Zarr run disappeared from the catalog",
+                            )));
+                        };
+                        let run = zarr_forecast_run(candidate, root_generation.clone())
+                            .map_err(ZarrOperationError::Backend)?;
+                        Some(Readiness::Ready { run })
+                    }
+                    Err(ResolveError::NoCompleteRun) => Some(Readiness::NotReady {
+                        reason: NotReadyReason::NoCompleteRun,
+                        detail: "no complete Zarr run covers the request".into(),
+                    }),
+                    Err(ResolveError::ExplicitRunNotFound) => Some(Readiness::NotReady {
+                        reason: NotReadyReason::LatestMissing,
+                        detail: "requested Zarr run was not found".into(),
+                    }),
+                    Err(ResolveError::RunIncomplete) => Some(Readiness::NotReady {
+                        reason: NotReadyReason::NoCompleteRun,
+                        detail: "requested Zarr run is incomplete".into(),
+                    }),
+                    Err(ResolveError::MetricUnavailable) => Some(Readiness::NotReady {
+                        reason: NotReadyReason::VariableMissing,
+                        detail: "selected Zarr metric is unavailable".into(),
+                    }),
+                    Err(error) => {
+                        return Err(ZarrOperationError::Backend(zarr_resolve_backend_error(
+                            error,
+                        )));
+                    }
+                }
+            } else {
+                None
+            };
+            Ok((
+                ZarrDiscoverResult {
+                    entry_id: request.entry_id.clone(),
+                    group,
+                    catalog_version: catalog_version.clone(),
+                    metrics: page.metrics,
+                    metric_units,
+                    runs,
+                    next_cursor: page.next_cursor,
+                    checked_at_utc: omo_protocol::utc::now_utc_rfc3339(),
+                    readiness,
+                    skipped,
+                },
+                loaded,
+                std::sync::Arc::new((available_metrics, candidates, skipped_arrays)),
+            ))
+        })?;
+        // `zarr_discover` always loads fresh catalog/coordinate metadata online; publish that
+        // freshly verified result as the session group so an immediately following series/map
+        // query reuses the catalog and coordinates it just verified rather than re-fetching them.
+        let access = self
+            .zarr
+            .verified_access_context()
+            .map_err(zarr_backend_error)?;
+        if let Some(principal) = access.principal_hash {
+            self.zarr_loaded_groups.insert(
+                (principal, group.as_str().to_owned()),
+                SessionGroupCacheEntry {
+                    loaded,
+                    catalog: catalog_parts,
+                },
+            );
+        }
+        serde_json::to_value(discovery).map_err(|error| error.to_string().into())
+    }
+
     fn catalog_check(&mut self, body: &Value) -> Result<Value, BackendError> {
-        let conn = self.conn.as_ref().ok_or("engine is not bootstrapped")?;
         let req: CatalogCheckRequest =
             serde_json::from_value(body.clone()).map_err(|e| e.to_string())?;
+        if req.entry.zarr_layout.is_some() {
+            return self.catalog_check_zarr(req);
+        }
+        let conn = self.conn.as_ref().ok_or("engine is not bootstrapped")?;
         let readiness = if req.entry.layout.kind == ICECHUNK_LAYOUT_KIND {
             omo_engine::icechunk::check_icechunk_readiness(conn, &req.entry)
         } else {
@@ -2256,14 +4864,18 @@ impl WorkerBackend for EngineBackend {
         let result = CatalogCheckResult {
             entry_id: req.entry.id,
             readiness,
+            zarr: None,
         };
         serde_json::to_value(result).map_err(|e| e.to_string().into())
     }
 
     fn resolve_run(&mut self, body: &Value) -> Result<Value, BackendError> {
-        let conn = self.conn.as_ref().ok_or("engine is not bootstrapped")?;
         let req: ResolveRunRequest =
             serde_json::from_value(body.clone()).map_err(|e| e.to_string())?;
+        if req.entry.zarr_layout.is_some() {
+            return self.resolve_zarr_run(req);
+        }
+        let conn = self.conn.as_ref().ok_or("engine is not bootstrapped")?;
         let selector = match &req.run {
             RunSelector::LatestComplete(_) => RunRef::LatestComplete,
             RunSelector::Explicit { reference_time_utc } => {
@@ -2286,7 +4898,7 @@ impl WorkerBackend for EngineBackend {
             };
             resolve(&req.entry, &source, selector).map_err(map_run_error)?
         };
-        serde_json::to_value(ResolveRunResult { run }).map_err(|e| e.to_string().into())
+        serde_json::to_value(ResolveRunResult { run, zarr: None }).map_err(|e| e.to_string().into())
     }
 
     fn icechunk_catalog_list(&mut self, body: &Value) -> Result<Value, BackendError> {
@@ -2312,12 +4924,9 @@ impl WorkerBackend for EngineBackend {
                     "invalid icechunk_variables_list request",
                 )
             })?;
-        let result = omo_engine::icechunk::list_stac_variables(
-            conn,
-            &req.catalog_url,
-            &req.collection_id,
-        )
-        .map_err(map_icechunk_error)?;
+        let result =
+            omo_engine::icechunk::list_stac_variables(conn, &req.catalog_url, &req.collection_id)
+                .map_err(map_icechunk_error)?;
         serde_json::to_value(result).map_err(|e| e.to_string().into())
     }
 
@@ -2386,13 +4995,56 @@ impl WorkerBackend for EngineBackend {
                 variable,
                 selector,
             } => {
-                omo_engine::icechunk::IcechunkZarrSlice::parse(store_url, variable, selector)
-                    .map_err(|error| {
+                if store_url == omo_protocol::zarr::ZARR_STATISTICS_ROOT {
+                    let native: omo_protocol::data_source::ZarrStatisticsSelector =
+                        serde_json::from_value(selector.clone()).map_err(|error| {
+                            BackendError::typed(
+                                FailKind::InvalidArgument(error.to_string()),
+                                "invalid native Zarr selector",
+                            )
+                        })?;
+                    native.validate(variable).map_err(|error| {
+                        BackendError::typed(
+                            FailKind::InvalidArgument(error),
+                            "invalid native Zarr selector",
+                        )
+                    })?;
+                    if !self.zarr.ready_capabilities()["zarr_statistics"]
+                        .as_bool()
+                        .unwrap_or(false)
+                    {
+                        return Err(BackendError::typed(
+                            FailKind::Capability("native Zarr statistics is unavailable".into()),
+                            "native Zarr statistics is unavailable",
+                        ));
+                    }
+                    let run = self
+                        .zarr
+                        .resolve_run(&native.run_ref.0, native.group.entry_id())
+                        .map_err(zarr_backend_error)?;
+                    if run.manifest.group != native.group
+                        || run.manifest.reference_time_utc != native.reference_time_utc
+                        || !run
+                            .manifest
+                            .metrics
+                            .iter()
+                            .any(|metric| metric.array_name == *variable)
+                        || native.lead_h < run.selection.window.start_h
+                        || native.lead_h > run.selection.window.end_h
+                    {
+                        return Err(zarr_backend_error(
+                            omo_worker::zarr::service::ZarrServiceError::StaleReference,
+                        ));
+                    }
+                } else {
+                    omo_engine::icechunk::IcechunkZarrSlice::parse(store_url, variable, selector)
+                        .map_err(|error| {
                         BackendError::typed(
                             FailKind::InvalidArgument(error.to_string()),
                             "invalid ZarrChunk Icechunk selector",
                         )
                     })?;
+                }
             }
             DataSourceSpec::LocalPmtiles { path, .. } => {
                 let archive = self.open_pmtiles(path).map_err(|_| {
@@ -2581,42 +5233,106 @@ impl WorkerBackend for EngineBackend {
             selector,
         } = &spec
         {
-            let slice =
-                omo_engine::icechunk::IcechunkZarrSlice::parse(store_url, variable, selector)
-                    .map_err(|error| {
+            if store_url == omo_protocol::zarr::ZARR_STATISTICS_ROOT {
+                let native: omo_protocol::data_source::ZarrStatisticsSelector =
+                    serde_json::from_value(selector.clone()).map_err(|error| {
+                        BackendError::typed(
+                            FailKind::InvalidArgument(error.to_string()),
+                            "invalid native Zarr selector",
+                        )
+                    })?;
+                let _metric = native_zarr_metric(&native, variable)?;
+                if let Some(binding) = self.accepted_zarr_fields.get(&request.source_id) {
+                    let field = self.fields.peek(&request.source_id).ok_or_else(|| {
+                        BackendError::typed(
+                            FailKind::SourceChanged,
+                            "native Zarr field binding is stale",
+                        )
+                    })?;
+                    if binding.generation != self.generation
+                        || binding.run_ref != native.run_ref.0
+                        || field.source_layout != omo_protocol::map::SourceLayout::ZarrStatistics
+                        || !bbox_contains_bbox(&field.coverage, &request.roi_bbox)
+                    {
+                        return Err(BackendError::typed(
+                            FailKind::InvalidArgument(
+                                "native Zarr export range is outside the registered selection"
+                                    .into(),
+                            ),
+                            "native Zarr export range is outside the registered selection",
+                        ));
+                    }
+                }
+                let field = self.load_native_zarr_source_field(
+                    &request.source_id,
+                    variable,
+                    selector,
+                    &request.roi_bbox,
+                )?;
+                let omo_engine::map::field::GridValues::Regular(grid) = &field.values else {
+                    return Err(BackendError::typed(
+                        FailKind::SourceChanged,
+                        "native Zarr source did not produce a regular numeric grid",
+                    ));
+                };
+                for row in 0..grid.ny {
+                    let lat = grid.lat_top - row as f64 * grid.dlat;
+                    for col in 0..grid.nx {
+                        let lon = grid.lon_west + col as f64 * grid.dlon;
+                        if !bbox_contains(&request.roi_bbox, lon, lat) {
+                            continue;
+                        }
+                        let value = grid.values[row * grid.nx + col];
+                        stats.total_px = stats.total_px.saturating_add(1);
+                        stats.valid_px =
+                            stats.valid_px.saturating_add(u64::from(value.is_finite()));
+                        rows.push((lon, lat, value));
+                        if rows.len() > max_rows {
+                            break;
+                        }
+                    }
+                    if rows.len() > max_rows {
+                        break;
+                    }
+                }
+            } else {
+                let slice =
+                    omo_engine::icechunk::IcechunkZarrSlice::parse(store_url, variable, selector)
+                        .map_err(|error| {
                         BackendError::typed(
                             FailKind::InvalidArgument(error.to_string()),
                             "invalid ZarrChunk Icechunk selector",
                         )
                     })?;
-            let conn = self.conn.as_ref().ok_or("engine is not bootstrapped")?;
-            if !conn.capabilities().icechunk {
-                return Err(BackendError::typed(
-                    FailKind::Capability("capability `icechunk` is unavailable".into()),
-                    "capability `icechunk` is unavailable",
-                ));
-            }
-            let fetched = omo_engine::icechunk::fetch_bbox_slice(
-                conn,
-                &slice.layout,
-                &slice.variable,
-                &slice.init_time_utc,
-                slice.lead_hours,
-                &request.roi_bbox,
-                None,
-                None,
-                Some(&self.series_cancel),
-            )
-            .map_err(map_fetch_error)?;
-            for (lon, lat, value) in fetched.points {
-                if !bbox_contains(&request.roi_bbox, lon, lat) {
-                    continue;
+                let conn = self.conn.as_ref().ok_or("engine is not bootstrapped")?;
+                if !conn.capabilities().icechunk {
+                    return Err(BackendError::typed(
+                        FailKind::Capability("capability `icechunk` is unavailable".into()),
+                        "capability `icechunk` is unavailable",
+                    ));
                 }
-                stats.total_px = stats.total_px.saturating_add(1);
-                stats.valid_px = stats.valid_px.saturating_add(u64::from(value.is_finite()));
-                rows.push((lon, lat, value));
-                if rows.len() > max_rows {
-                    break;
+                let fetched = omo_engine::icechunk::fetch_bbox_slice(
+                    conn,
+                    &slice.layout,
+                    &slice.variable,
+                    &slice.init_time_utc,
+                    slice.lead_hours,
+                    &request.roi_bbox,
+                    None,
+                    None,
+                    Some(&self.series_cancel),
+                )
+                .map_err(map_fetch_error)?;
+                for (lon, lat, value) in fetched.points {
+                    if !bbox_contains(&request.roi_bbox, lon, lat) {
+                        continue;
+                    }
+                    stats.total_px = stats.total_px.saturating_add(1);
+                    stats.valid_px = stats.valid_px.saturating_add(u64::from(value.is_finite()));
+                    rows.push((lon, lat, value));
+                    if rows.len() > max_rows {
+                        break;
+                    }
                 }
             }
             tiles.clear();
@@ -2876,9 +5592,11 @@ impl WorkerBackend for EngineBackend {
                 "numeric field is not loaded",
             ));
         };
-        let field_source_object = (field.source_layout
-            == omo_protocol::map::SourceLayout::Icechunk
-            && !field.source_object.is_empty())
+        let field_source_object = (matches!(
+            field.source_layout,
+            omo_protocol::map::SourceLayout::Icechunk
+                | omo_protocol::map::SourceLayout::ZarrStatistics
+        ) && !field.source_object.is_empty())
         .then(|| field.source_object.clone());
         let field_snapshot_id = (field.source_layout == omo_protocol::map::SourceLayout::Icechunk)
             .then(|| field.object_version.clone())
@@ -2932,6 +5650,9 @@ impl WorkerBackend for EngineBackend {
             .ok_or("bootstrap config is missing")?;
         let req: LoadFieldRequest =
             serde_json::from_value(body.clone()).map_err(|e| e.to_string())?;
+        if req.zarr.is_some() {
+            return WorkerBackend::map_load_zarr_field(self, &req);
+        }
         if req.catalog_entry.layout.kind == ICECHUNK_LAYOUT_KIND {
             return self.map_load_icechunk_field(&req);
         }
@@ -3009,9 +5730,1033 @@ impl WorkerBackend for EngineBackend {
             coverage_bbox: field.coverage.clone(),
             scan_metrics: loaded.metrics.to_json(),
             readout_path: None,
+            zarr: None,
         };
         self.fields.insert(field);
         serde_json::to_value(result).map_err(|e| e.to_string().into())
+    }
+
+    fn map_load_zarr_field(
+        &mut self,
+        req: &omo_protocol::map::LoadFieldRequest,
+    ) -> Result<Value, BackendError> {
+        let started = Instant::now();
+        use omo_protocol::{
+            map::{LoadFieldResult, SourceLayout, ZarrMapIdentity},
+            series::{ForecastRun, RunSelector},
+            zarr::{RunRef, ZarrSelection},
+        };
+        use omo_worker::zarr::{
+            catalog as zarr_catalog,
+            manifest::build_manifest,
+            reader::{Reader, Sample, Selection, run_parallel_bounded},
+            run::{self, EvidenceError},
+            store::RangeStore,
+        };
+
+        let catalog = self
+            .archive_catalog
+            .as_ref()
+            .ok_or("engine catalog is unavailable")?;
+        if req.catalog_version != catalog.version {
+            return Err(BackendError::typed(
+                FailKind::SourceChanged,
+                "Zarr catalog version changed before the request",
+            ));
+        }
+        let entry = catalog
+            .entries
+            .iter()
+            .find(|entry| entry.id == req.catalog_entry.id)
+            .cloned()
+            .ok_or_else(|| {
+                BackendError::typed(
+                    FailKind::InvalidArgument("unknown Zarr catalog entry".into()),
+                    "unknown Zarr catalog entry",
+                )
+            })?;
+        if entry != req.catalog_entry {
+            return Err(BackendError::typed(
+                FailKind::InvalidArgument(
+                    "Zarr catalog entry does not match the worker catalog".into(),
+                ),
+                "Zarr catalog entry does not match the worker catalog",
+            ));
+        }
+        let layout = entry.zarr_layout.as_ref().ok_or_else(|| {
+            BackendError::typed(
+                FailKind::InvalidArgument("catalog entry is not a Zarr statistics source".into()),
+                "catalog entry is not a Zarr statistics source",
+            )
+        })?;
+        let map = req.zarr.as_ref().expect("native Zarr branch");
+        let selection = ZarrSelection {
+            group: layout.group,
+            metrics: map.metrics.clone(),
+            window: map.window,
+        };
+        req.validate_zarr(layout.group, u32::MAX).map_err(|error| {
+            BackendError::typed(
+                FailKind::InvalidArgument(error),
+                "invalid native Zarr map selection",
+            )
+        })?;
+        let registered = map
+            .run_ref
+            .as_ref()
+            .map(|run_ref| {
+                self.zarr
+                    .resolve_run(&run_ref.0, &entry.id)
+                    .map(Clone::clone)
+                    .map_err(zarr_backend_error)
+            })
+            .transpose()?;
+        if let Some(run) = &registered {
+            let explicit_ref = match &req.run {
+                omo_protocol::map::MapRunSelector::Explicit(reference) => Some(reference.as_str()),
+                omo_protocol::map::MapRunSelector::LatestComplete => None,
+            };
+            run.validate_derived_selection(&selection, explicit_ref)
+                .map_err(zarr_backend_error)?;
+        }
+
+        let access = self
+            .zarr
+            .verified_access_context()
+            .map_err(zarr_backend_error)?;
+        let cache = self.zarr_cache_for(&access);
+        let cancel = std::sync::Arc::clone(&self.series_cancel);
+        let group = layout.group;
+        let principal = access.principal_hash.clone().ok_or_else(|| {
+            zarr_backend_error(omo_worker::zarr::service::ZarrServiceError::Authentication(
+                omo_worker::zarr::auth::AuthError::IdentityUnverified,
+            ))
+        })?;
+        let catalog_store = std::sync::Arc::new(
+            self.zarr
+                .store()
+                .map_err(zarr_backend_error)?
+                .with_cancellation(std::sync::Arc::clone(&self.series_cancel)),
+        );
+        let catalog_started = Instant::now();
+        let catalog_metadata_before = catalog_store.metadata_traffic_bytes();
+        let (loaded_group, catalog_parts, group_cache_hit) = zarr_session_group(
+            &mut self.zarr_loaded_groups,
+            &catalog_store,
+            group,
+            &principal,
+        )
+        .map_err(ZarrOperationError::into_backend)?;
+        let catalog_ms = catalog_started.elapsed().as_millis() as u64;
+        let catalog_metadata_bytes = catalog_store
+            .metadata_traffic_bytes()
+            .saturating_sub(catalog_metadata_before);
+        let shard_objects_snapshot = self.zarr_shard_objects.clone();
+        let shard_index_cache = std::sync::Arc::clone(&self.zarr_shard_index_cache);
+        let requested_bbox = req.bbox.clone();
+        let active_array = map.active_array.clone();
+        let result = self.with_zarr_store(|store| {
+            let scheduled_before = store.schedule_stats();
+            let discarded_before = store.discarded_retry_bytes();
+            let loaded = loaded_group.as_ref();
+            let resolve_started = Instant::now();
+            let validation_start = store.metadata_traffic_bytes();
+            let (available_metrics, candidates, _) = catalog_parts.as_ref();
+            let candidate_ref = if let Some(run) = &registered {
+                if run.manifest.metrics != selection.metrics
+                    || run.manifest.group != group
+                    || loaded.object_versions.iter().any(|current| {
+                        !run.manifest
+                            .objects
+                            .iter()
+                            .any(|expected| expected == current)
+                    })
+                {
+                    return Err(ZarrOperationError::Backend(zarr_backend_error(
+                        omo_worker::zarr::service::ZarrServiceError::StaleReference,
+                    )));
+                }
+                run.manifest.reference_time_utc.as_str()
+            } else {
+                let evidence = |candidate: &zarr_catalog::CandidateRun,
+                                metrics: &[omo_protocol::zarr::ZarrMetric],
+                                selected_window: omo_protocol::zarr::ZarrLeadWindow|
+                 -> Result<(), EvidenceError> {
+                    use omo_worker::zarr::store::StoreError;
+                    if cancel.is_cancelled() {
+                        return Err(EvidenceError::Failure(run::EvidenceFailure::Transport));
+                    }
+                    let Some(init_index) = loaded
+                        .metadata
+                        .init_time
+                        .values
+                        .iter()
+                        .position(|t| t == &candidate.reference_time_utc)
+                    else {
+                        return Err(EvidenceError::MissingPublication);
+                    };
+                    let leads = zarr_lead_indices(&loaded.metadata, selected_window);
+                    let Some(&lead_min) = leads.first().map(|(index, _)| index) else {
+                        return Err(EvidenceError::MissingPublication);
+                    };
+                    let lead_max = leads.last().map(|(index, _)| *index).unwrap_or(lead_min);
+                    let lats = &loaded.metadata.latitude.values;
+                    let lons = &loaded.metadata.longitude.values;
+                    let (mut lat_idxs, col_pairs) =
+                        omo_worker::zarr::region::select_bbox_axes(lats, lons, &requested_bbox);
+                    lat_idxs.sort_unstable();
+                    let lon_idxs: Vec<usize> = col_pairs.into_iter().map(|(i, _)| i).collect();
+                    if lat_idxs.is_empty() || lon_idxs.is_empty() {
+                        return Err(EvidenceError::MissingPublication);
+                    }
+                    let (lat_min_i, lat_max_i) = (lat_idxs[0], *lat_idxs.last().unwrap());
+                    let (lon_min_i, lon_max_i) = (lon_idxs[0], *lon_idxs.last().unwrap());
+                    for metric in metrics {
+                        let Some(array) = loaded.arrays.get(&metric.array_name) else {
+                            return Err(EvidenceError::Failure(run::EvidenceFailure::Corrupt));
+                        };
+                        let axis_pos = |name: &str| array.dimensions.iter().position(|d| d == name);
+                        let (Some(init_axis), Some(lead_axis), Some(lat_axis), Some(lon_axis)) = (
+                            axis_pos("init_time"),
+                            axis_pos("lead_time"),
+                            axis_pos("lat"),
+                            axis_pos("lon"),
+                        ) else {
+                            return Err(EvidenceError::Failure(run::EvidenceFailure::Corrupt));
+                        };
+                        let mut shards = std::collections::BTreeSet::<Vec<u64>>::new();
+                        for row in [lat_min_i, lat_max_i] {
+                            for col in [lon_min_i, lon_max_i] {
+                                for lead in [lead_min, lead_max] {
+                                    let mut idx = vec![0u64; array.shard_shape.len()];
+                                    idx[init_axis] = init_index as u64;
+                                    idx[lead_axis] = lead;
+                                    idx[lat_axis] = row as u64;
+                                    idx[lon_axis] = col as u64;
+                                    let shard: Vec<u64> = idx
+                                        .iter()
+                                        .zip(&array.shard_shape)
+                                        .map(|(i, size)| i / size)
+                                        .collect();
+                                    shards.insert(shard);
+                                }
+                            }
+                        }
+                        for shard in shards {
+                            let relative_key = match loaded.shard_key(
+                                group.as_str(),
+                                &metric.array_name,
+                                &shard,
+                            ) {
+                                Ok(key) => key,
+                                Err(_) => {
+                                    return Err(EvidenceError::Failure(
+                                        run::EvidenceFailure::Corrupt,
+                                    ));
+                                }
+                            };
+                            let object_key = relative_key.trim_start_matches('/').to_owned();
+                            match store.object_metadata(&object_key) {
+                                Ok(_) => {}
+                                Err(StoreError::NotFound) => {
+                                    return Err(EvidenceError::MissingPublication);
+                                }
+                                Err(StoreError::PreconditionFailed)
+                                | Err(StoreError::InvalidVersion) => {
+                                    return Err(EvidenceError::Failure(
+                                        run::EvidenceFailure::VersionChanged,
+                                    ));
+                                }
+                                Err(_) => {
+                                    return Err(EvidenceError::Failure(
+                                        run::EvidenceFailure::Transport,
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    Ok(())
+                };
+                let resolved = run::resolve(
+                    &selection,
+                    &match &req.run {
+                        omo_protocol::map::MapRunSelector::LatestComplete => {
+                            RunSelector::latest_complete()
+                        }
+                        omo_protocol::map::MapRunSelector::Explicit(reference_time_utc) => {
+                            RunSelector::explicit(reference_time_utc.clone())
+                        }
+                    },
+                    candidates,
+                    available_metrics,
+                    &evidence,
+                )
+                .map_err(|error| ZarrOperationError::Backend(zarr_resolve_backend_error(error)))?;
+                // Use a candidate-owned string so no borrowed temporary escapes this closure.
+                let candidate = candidates
+                    .iter()
+                    .find(|candidate| candidate.reference_time_utc == resolved.reference_time_utc)
+                    .ok_or_else(|| {
+                        ZarrOperationError::Backend(BackendError::typed(
+                            FailKind::Query(
+                                "resolved Zarr run disappeared from the catalog".into(),
+                            ),
+                            "resolved Zarr run disappeared from the catalog",
+                        ))
+                    })?;
+                candidate.reference_time_utc.as_str()
+            };
+            let candidate = candidates
+                .iter()
+                .find(|candidate| candidate.reference_time_utc == candidate_ref)
+                .ok_or_else(|| {
+                    ZarrOperationError::Backend(zarr_backend_error(
+                        omo_worker::zarr::service::ZarrServiceError::StaleReference,
+                    ))
+                })?;
+            let init_index = loaded
+                .metadata
+                .init_time
+                .values
+                .iter()
+                .position(|time| time == candidate_ref)
+                .ok_or_else(|| {
+                    ZarrOperationError::Backend(BackendError::typed(
+                        FailKind::SourceChanged,
+                        "resolved Zarr init coordinate is unavailable",
+                    ))
+                })? as u64;
+            selection
+                .validate(candidate.max_lead_hours)
+                .map_err(|error| {
+                    ZarrOperationError::Backend(BackendError::typed(
+                        FailKind::InvalidArgument(format!(
+                            "invalid native Zarr selection: {error}"
+                        )),
+                        "invalid native Zarr selection",
+                    ))
+                })?;
+            let (lead_index, _, valid_time) = select_zarr_map_lead(
+                &loaded.metadata.lead_hours.values,
+                &candidate.lead_hours,
+                selection.window,
+                candidate_ref,
+                req.valid_time_utc.as_deref(),
+            )
+            .map_err(ZarrOperationError::Backend)?;
+            let metric = selection
+                .metrics
+                .iter()
+                .find(|metric| metric.array_name == active_array)
+                .ok_or_else(|| {
+                    ZarrOperationError::Backend(BackendError::typed(
+                        FailKind::InvalidArgument("active Zarr metric is not selected".into()),
+                        "active Zarr metric is not selected",
+                    ))
+                })?;
+            let array = loaded.arrays.get(&metric.array_name).ok_or_else(|| {
+                ZarrOperationError::Backend(BackendError::typed(
+                    FailKind::Query("selected Zarr array is not decodable".into()),
+                    "selected Zarr array is not decodable",
+                ))
+            })?;
+            let axis = |name: &str| {
+                array
+                    .dimensions
+                    .iter()
+                    .position(|dimension| dimension == name)
+            };
+            let invalid_array = || {
+                ZarrOperationError::Backend(BackendError::typed(
+                    FailKind::Query("selected Zarr metric has invalid dimension metadata".into()),
+                    "selected Zarr metric has invalid dimension metadata",
+                ))
+            };
+            let init_axis = axis("init_time").ok_or_else(invalid_array)?;
+            let lead_axis = axis("lead_time").ok_or_else(invalid_array)?;
+            let lat_axis = axis("lat").ok_or_else(invalid_array)?;
+            let lon_axis = axis("lon").ok_or_else(invalid_array)?;
+            if array.dimensions.len() != 4
+                || [init_axis, lead_axis, lat_axis, lon_axis]
+                    .into_iter()
+                    .collect::<std::collections::HashSet<_>>()
+                    .len()
+                    != 4
+            {
+                return Err(invalid_array());
+            }
+            let lats = &loaded.metadata.latitude.values;
+            let lons = &loaded.metadata.longitude.values;
+            if array.shape[init_axis] != loaded.metadata.init_time.values.len() as u64
+                || array.shape[lead_axis] != loaded.metadata.lead_hours.values.len() as u64
+                || array.shape[lat_axis] != lats.len() as u64
+                || array.shape[lon_axis] != lons.len() as u64
+            {
+                return Err(invalid_array());
+            }
+            let (rows, cols) =
+                omo_worker::zarr::region::select_bbox_axes(lats, lons, &requested_bbox);
+            const MAX_MAP_CELLS: usize = 4_000_000;
+            if rows
+                .len()
+                .checked_mul(cols.len())
+                .is_none_or(|cells| cells > MAX_MAP_CELLS)
+            {
+                return Err(ZarrOperationError::Backend(BackendError::typed(
+                    FailKind::BudgetExceeded(
+                        "native Zarr map region exceeds the working-set budget".into(),
+                    ),
+                    "native Zarr map region exceeds the working-set budget",
+                )));
+            }
+            let mut region_source = vec![None; rows.len().saturating_mul(cols.len())];
+            let mut target_objects = loaded.object_versions.clone();
+            let reader = (if let Some(cache) = &cache {
+                Reader::with_cache(
+                    std::sync::Arc::clone(&store),
+                    std::sync::Arc::clone(cache),
+                    &access,
+                )
+            } else {
+                Reader::new(std::sync::Arc::clone(&store))
+            })
+            .with_shard_index_cache(std::sync::Arc::clone(&shard_index_cache));
+            let mut chunk_points =
+                std::collections::BTreeMap::<(Vec<u64>, Vec<u64>), Vec<(usize, usize)>>::new();
+            for (row_pos, &lat_index) in rows.iter().enumerate() {
+                for (col_pos, &(lon_index, _)) in cols.iter().enumerate() {
+                    let mut indices = vec![0; array.shape.len()];
+                    indices[init_axis] = init_index;
+                    indices[lead_axis] = lead_index;
+                    indices[lat_axis] = lat_index as u64;
+                    indices[lon_axis] = lon_index as u64;
+                    let shard = indices
+                        .iter()
+                        .zip(&array.shard_shape)
+                        .map(|(index, size)| index / size)
+                        .collect::<Vec<_>>();
+                    let inner = indices
+                        .iter()
+                        .zip(&array.shard_shape)
+                        .zip(&array.inner_shape)
+                        .map(|((index, shard_size), inner_size)| (index % shard_size) / inner_size)
+                        .collect::<Vec<_>>();
+                    chunk_points
+                        .entry((shard, inner))
+                        .or_default()
+                        .push((row_pos, col_pos));
+                }
+            }
+            let selection_reader = Selection {
+                dimensions: array.dimensions.clone(),
+                shape: array.shape.clone(),
+                indices: array
+                    .dimensions
+                    .iter()
+                    .map(|name| (name.clone(), 0))
+                    .collect(),
+                inner_shape: array.inner_shape.clone(),
+            };
+            let mut object_versions = std::collections::BTreeMap::new();
+            let (
+                mut index_bytes,
+                mut payload_bytes,
+                mut extra_bytes,
+                mut failed_bytes,
+                mut range_requests,
+            ) = (0u64, 0u64, 0u64, 0u64, 0u64);
+            let mut unique_blocks = 0u64;
+            let mut reused_blocks = 0u64;
+
+            let mut map_jobs = Vec::with_capacity(chunk_points.len());
+            for ((shard, inner), points) in chunk_points {
+                let key = loaded
+                    .shard_key(group.as_str(), &metric.array_name, &shard)
+                    .map_err(zarr_catalog_operation_error)?;
+                let full_key = format!("zarr/predictions.zarr/{}", key.trim_start_matches('/'));
+                let known_object = shard_objects_snapshot.get(&full_key).cloned();
+                map_jobs.push((key, full_key, shard, inner, points, known_object));
+            }
+            let resolve_ms = resolve_started.elapsed().as_millis() as u64;
+            let mut window_objects: Vec<omo_worker::zarr::store::ObjectMetadata> = Vec::new();
+            let mut verified_versions = Vec::new();
+            if let Some(run) = &registered {
+                // Derived requests on a bound `run_ref`: reuse session-held object metadata
+                // only when its exact generation matches the run's verified manifest.
+                for (_, _, _, _, _, known_object) in &map_jobs {
+                    if let Some(object) = known_object {
+                        if run
+                            .manifest
+                            .objects
+                            .iter()
+                            .any(|expected| expected == &object.version)
+                        {
+                            verified_versions.push(object.version.clone());
+                        }
+                    }
+                }
+            } else {
+                // A new `run_ref` covers the whole selected window: fetch and pin every
+                // data shard touched by that window so derived hour switches (including
+                // crossing the outer shard boundary, e.g. 48 -> 49) stay bound to the
+                // exact versions verified here.
+                let mut window_shard_keys = std::collections::BTreeSet::<String>::new();
+                let window_leads = zarr_lead_indices(&loaded.metadata, selection.window)
+                    .into_iter()
+                    .map(|(index, _)| index)
+                    .collect::<Vec<u64>>();
+                for selected_metric in &selection.metrics {
+                    let m_array = loaded
+                        .arrays
+                        .get(&selected_metric.array_name)
+                        .ok_or_else(|| {
+                            ZarrOperationError::Backend(BackendError::typed(
+                                FailKind::Query("Zarr window metric layout is unavailable".into()),
+                                "Zarr window metric layout is unavailable",
+                            ))
+                        })?;
+                    let axis_pos = |name: &str, fallback: usize| {
+                        m_array
+                            .dimensions
+                            .iter()
+                            .position(|dim| dim == name)
+                            .unwrap_or(fallback)
+                    };
+                    let m_init = axis_pos("init_time", init_axis);
+                    let m_lead = axis_pos("lead_time", lead_axis);
+                    let m_lat = axis_pos("lat", lat_axis);
+                    let m_lon = axis_pos("lon", lon_axis);
+                    let lead_shards = window_leads
+                        .iter()
+                        .map(|lead| lead / m_array.shard_shape[m_lead])
+                        .collect::<std::collections::BTreeSet<_>>();
+                    let lat_shards = rows
+                        .iter()
+                        .map(|row| (*row as u64) / m_array.shard_shape[m_lat])
+                        .collect::<std::collections::BTreeSet<_>>();
+                    let lon_shards = cols
+                        .iter()
+                        .map(|(col, _)| (*col as u64) / m_array.shard_shape[m_lon])
+                        .collect::<std::collections::BTreeSet<_>>();
+                    let init_shard = init_index / m_array.shard_shape[m_init];
+                    for lead_shard in &lead_shards {
+                        for lat_shard in &lat_shards {
+                            for lon_shard in &lon_shards {
+                                let mut shard = vec![0u64; m_array.dimensions.len()];
+                                shard[m_init] = init_shard;
+                                shard[m_lead] = *lead_shard;
+                                shard[m_lat] = *lat_shard;
+                                shard[m_lon] = *lon_shard;
+                                let relative_key = loaded
+                                    .shard_key(
+                                        group.as_str(),
+                                        &selected_metric.array_name,
+                                        &shard,
+                                    )
+                                    .map_err(zarr_catalog_operation_error)?;
+                                window_shard_keys
+                                    .insert(relative_key.trim_start_matches('/').to_owned());
+                            }
+                        }
+                    }
+                }
+                let window_keys: Vec<String> =
+                    window_shard_keys.into_iter().collect();
+                let window_stop = std::sync::atomic::AtomicBool::new(false);
+                let window_workers =
+                    store.concurrency_limit().min(window_keys.len().max(1));
+                let window_results = run_parallel_bounded(
+                    window_keys.len(),
+                    window_workers,
+                    &window_stop,
+                    |index| store.object_metadata(&window_keys[index]),
+                );
+                for result in window_results {
+                    let object = result
+                        .ok_or(ZarrOperationError::Store(
+                            omo_worker::zarr::store::StoreError::Cancelled,
+                        ))?
+                        .map_err(ZarrOperationError::Store)?;
+                    verified_versions.push(object.version.clone());
+                    window_objects.push(object);
+                }
+            }
+            reader.record_verified_objects(verified_versions);
+            let stop = std::sync::atomic::AtomicBool::new(false);
+            let map_path = format!("/{}/{}", group.as_str(), metric.array_name);
+            let workers = store.concurrency_limit().min(map_jobs.len().max(1));
+            let chunk_started = Instant::now();
+            let map_fetched =
+                run_parallel_bounded(map_jobs.len(), workers, &stop, |index| {
+                    cancel.check().map_err(|error| {
+                        ZarrOperationError::Backend(map_series_error(error))
+                    })?;
+                    let (key, full_key, shard, inner, points, known_object) = &map_jobs[index];
+                    let object = match known_object {
+                        Some(object) => object.clone(),
+                        None => store
+                            .object_metadata(key)
+                            .map_err(ZarrOperationError::Store)?,
+                    };
+                    let (samples, read_stats) = reader
+                        .read_inner_chunk(
+                            array.metadata.clone(),
+                            &selection_reader,
+                            &map_path,
+                            object.clone(),
+                            &object.version,
+                            shard,
+                            inner,
+                        )
+                        .map_err(zarr_reader_operation_error)?;
+                    let extents = (0..array.shape.len())
+                        .map(|dim| {
+                            let shard_origin = shard[dim] * array.shard_shape[dim];
+                            let inner_origin = inner[dim] * array.inner_shape[dim];
+                            array.shape[dim]
+                                .min(shard_origin + array.shard_shape[dim])
+                                .min(shard_origin + inner_origin + array.inner_shape[dim])
+                                - (shard_origin + inner_origin)
+                        })
+                        .collect::<Vec<_>>();
+                    let mut cells = Vec::with_capacity(points.len());
+                    for (row_pos, col_pos) in points {
+                        let mut indices = vec![0; array.shape.len()];
+                        indices[init_axis] = init_index;
+                        indices[lead_axis] = lead_index;
+                        indices[lat_axis] = rows[*row_pos] as u64;
+                        indices[lon_axis] = cols[*col_pos].0 as u64;
+                        let local = indices
+                            .iter()
+                            .enumerate()
+                            .fold(0usize, |flat, (dim, value)| {
+                                flat * extents[dim] as usize
+                                    + (value
+                                        - shard[dim] * array.shard_shape[dim]
+                                        - inner[dim] * array.inner_shape[dim])
+                                        as usize
+                            });
+                        let value = match samples.get(local) {
+                            Some(Sample::Value(value)) => Some(*value),
+                            Some(Sample::Missing | Sample::InvalidNaN) => None,
+                            Some(Sample::InvalidInfinity) => {
+                                return Err(ZarrOperationError::Backend(BackendError::typed(
+                                    FailKind::Query("Zarr map source contains infinity".into()),
+                                    "Zarr map source contains infinity",
+                                )));
+                            }
+                            None => {
+                                return Err(ZarrOperationError::Backend(BackendError::typed(
+                                    FailKind::Query(
+                                        "Zarr chunk did not cover a requested region cell".into(),
+                                    ),
+                                    "Zarr chunk did not cover a requested region cell",
+                                )));
+                            }
+                        };
+                        cells.push((*row_pos * cols.len() + *col_pos, value));
+                    }
+                    Ok((read_stats, cells, object, full_key.clone()))
+                });
+            cancel
+                .check()
+                .map_err(|error| ZarrOperationError::Backend(map_series_error(error)))?;
+            let mut fetched_metadata = Vec::with_capacity(map_fetched.len());
+            for slot in map_fetched {
+                let (read_stats, cells, object, full_key) = match slot {
+                    Some(Ok(value)) => value,
+                    Some(Err(error)) => return Err(error),
+                    None => {
+                        cancel.check().map_err(|error| {
+                            ZarrOperationError::Backend(map_series_error(error))
+                        })?;
+                        return Err(ZarrOperationError::Backend(BackendError::typed(
+                            FailKind::Query("Zarr map parallel read aborted".into()),
+                            "Zarr map parallel chunk read aborted",
+                        )));
+                    }
+                };
+                index_bytes = index_bytes.saturating_add(read_stats.index_bytes);
+                payload_bytes = payload_bytes.saturating_add(read_stats.payload_bytes);
+                extra_bytes = extra_bytes.saturating_add(read_stats.extra_bytes);
+                failed_bytes = failed_bytes.saturating_add(read_stats.failed_bytes);
+                range_requests = range_requests.saturating_add(read_stats.range_requests);
+                unique_blocks = unique_blocks.saturating_add(u64::from(read_stats.reused_blocks == 0));
+                reused_blocks = reused_blocks.saturating_add(read_stats.reused_blocks);
+                object_versions.insert(full_key, object.version.clone());
+                for (cell_index, value) in cells {
+                    region_source[cell_index] = value;
+                }
+                fetched_metadata.push(object);
+            }
+            let chunk_read_ms = chunk_started.elapsed().as_millis() as u64;
+            let latitudes = rows.iter().map(|index| lats[*index]).collect::<Vec<_>>();
+            let longitudes = cols
+                .iter()
+                .map(|(_, longitude)| *longitude)
+                .collect::<Vec<_>>();
+            let region = omo_worker::zarr::region::extract_region(
+                &[1, 1, latitudes.len(), longitudes.len()],
+                2,
+                3,
+                &latitudes,
+                &longitudes,
+                &region_source,
+                &requested_bbox,
+                4_000_000,
+            )
+            .map_err(|error| {
+                ZarrOperationError::Backend(BackendError::typed(
+                    FailKind::InvalidArgument(format!("invalid native Zarr map region: {error}")),
+                    "invalid native Zarr map region",
+                ))
+            })?;
+            let unit = loaded
+                .metadata
+                .arrays
+                .iter()
+                .find(|array| array.name == metric.array_name)
+                .and_then(|array| array.units.as_deref())
+                .unwrap_or("");
+            let (grid, stats) = omo_engine::map::field::GridValues::from_region_axes(
+                &region.latitudes,
+                &region.longitudes,
+                &region.values,
+                unit,
+            )
+            .map_err(|message| {
+                ZarrOperationError::Backend(BackendError::typed(
+                    FailKind::Query(message.into()),
+                    "native Zarr region axes are not a regular map grid",
+                ))
+            })?;
+            target_objects.extend(window_objects.into_iter().map(|object| object.version));
+            target_objects.extend(object_versions.into_values());
+            target_objects.sort_by(|a, b| a.key.cmp(&b.key));
+            if target_objects
+                .windows(2)
+                .any(|pair| pair[0].key == pair[1].key && pair[0] != pair[1])
+            {
+                return Err(ZarrOperationError::Backend(BackendError::typed(
+                    FailKind::SourceChanged,
+                    "Zarr object version changed during the regional map read",
+                )));
+            }
+            target_objects.dedup_by(|a, b| a.key == b.key);
+            if let Some(registered) = &registered {
+                let stale = loaded.object_versions.iter().any(|current| {
+                    !registered
+                        .manifest
+                        .objects
+                        .iter()
+                        .any(|expected| expected == current)
+                }) || target_objects.iter().any(|current| {
+                    registered
+                        .manifest
+                        .objects
+                        .iter()
+                        .find(|expected| expected.key == current.key)
+                        .is_some_and(|expected| expected != current)
+                });
+                if stale {
+                    return Err(ZarrOperationError::Backend(zarr_backend_error(
+                        omo_worker::zarr::service::ZarrServiceError::StaleReference,
+                    )));
+                }
+            }
+            let manifest = build_manifest(
+                group,
+                candidate_ref.to_owned(),
+                selection.metrics.clone(),
+                target_objects.clone(),
+                omo_protocol::utc::now_utc_rfc3339(),
+            )
+            .map_err(|error| {
+                ZarrOperationError::Backend(BackendError::typed(
+                    FailKind::Query("cannot build Zarr version manifest".into()),
+                    format!("cannot build Zarr version manifest: {error}"),
+                ))
+            })?;
+            let validation_end = store.metadata_traffic_bytes();
+            let scheduled_after = store.schedule_stats();
+            let duration_ms = started.elapsed().as_millis() as u64;
+            let payload_bytes = payload_bytes.saturating_add(
+                store
+                    .discarded_retry_bytes()
+                    .saturating_sub(discarded_before),
+            );
+            let bytes_read = index_bytes.saturating_add(payload_bytes);
+            let scan_metrics = serde_json::json!({
+                "source": "zarr_statistics",
+                "region_cells": region.values.len(),
+                "index_bytes": index_bytes,
+                "payload_bytes": payload_bytes,
+                "metadata_bytes": catalog_metadata_bytes,
+                "validation_bytes": validation_end.saturating_sub(validation_start),
+                "group_cache_hit": group_cache_hit,
+                "catalog_ms": catalog_ms,
+                "resolve_ms": resolve_ms,
+                "chunk_read_ms": chunk_read_ms,
+                "extra_bytes": extra_bytes,
+                "failed_bytes": failed_bytes,
+                "bytes_read": bytes_read,
+                "range_requests": range_requests,
+                "unique_blocks": unique_blocks,
+                "reused_blocks": reused_blocks,
+                "attempts": scheduled_after.attempts.saturating_sub(scheduled_before.attempts),
+                "retries": scheduled_after.retries.saturating_sub(scheduled_before.retries),
+                "elapsed_ms": duration_ms,
+                "scheduler_attempts": scheduled_after.attempts.saturating_sub(scheduled_before.attempts),
+                "scheduler_retries": scheduled_after.retries.saturating_sub(scheduled_before.retries),
+                "duration_ms": duration_ms,
+                "object_count": target_objects.len(),
+                "manifest_id": manifest.manifest_id,
+            });
+            let metric_units = zarr_metric_units(&loaded.metadata, &selection.metrics)
+                .map_err(ZarrOperationError::Backend)?;
+            Ok((
+                candidate_ref.to_owned(),
+                candidate.max_lead_hours,
+                candidate.lead_hours.clone(),
+                valid_time,
+                metric.variable.clone(),
+                loaded
+                    .metadata
+                    .arrays
+                    .iter()
+                    .find(|array| array.name == metric.array_name)
+                    .and_then(|array| array.units.clone())
+                    .unwrap_or_default(),
+                grid,
+                stats,
+                target_objects,
+                manifest,
+                metric_units,
+                scan_metrics,
+                fetched_metadata,
+            ))
+        });
+        if let Err(error) = &result {
+            if matches!(error.kind, Some(FailKind::SourceChanged)) {
+                self.zarr_loaded_groups
+                    .remove(&(principal.clone(), group.as_str().to_owned()));
+                self.zarr_shard_objects.clear();
+                self.zarr_shard_index_cache.clear();
+            }
+        }
+        let result = result?;
+        self.series_cancel.check().map_err(map_series_error)?;
+        let (
+            reference_time,
+            max_lead,
+            lead_hours,
+            valid_time,
+            variable,
+            unit,
+            grid,
+            stats,
+            target_objects,
+            manifest,
+            metric_units,
+            scan_metrics,
+            fetched_metadata,
+        ) = result;
+        for object in fetched_metadata {
+            self.zarr_shard_objects
+                .insert(object.version.key.clone(), object);
+        }
+        let run_ref = if registered.is_some() {
+            map.run_ref
+                .as_ref()
+                .expect("registered run reference")
+                .clone()
+        } else {
+            RunRef(
+                self.zarr
+                    .register_run(entry.id.clone(), selection.clone(), manifest.clone())
+                    .map_err(zarr_backend_error)?,
+            )
+        };
+        let identity = serde_json::to_vec(&(
+            &selection,
+            &reference_time,
+            &valid_time,
+            &active_array,
+            &requested_bbox,
+            &target_objects,
+        ))
+        .map_err(|error| BackendError::new(error.to_string()))?;
+        let selection_id = run::derive_selection_id(&run_ref, &identity);
+        let region_version = manifest.manifest_id.clone();
+        let run = ForecastRun {
+            reference_time_utc: reference_time.clone(),
+            cycle: reference_time.get(11..13).unwrap_or("00").to_owned(),
+            horizon_h: max_lead,
+            valid_times: lead_hours
+                .iter()
+                .map(|lead| zarr_valid_time(&reference_time, *lead))
+                .collect::<Result<Vec<_>, _>>()?,
+            object_url: omo_protocol::zarr::ZARR_STATISTICS_ROOT.to_owned(),
+            meta_etag: None,
+        };
+        let source_object = format!(
+            "{}/{}",
+            omo_protocol::zarr::ZARR_STATISTICS_ROOT,
+            active_array
+        );
+        let field = omo_engine::map::field::CachedField {
+            field_id: req.field_id.clone(),
+            entry_id: entry.id.clone(),
+            reference_time_utc: reference_time,
+            valid_time_utc: valid_time.clone(),
+            variable,
+            unit: unit.clone(),
+            source_layout: SourceLayout::ZarrStatistics,
+            source_object: source_object.clone(),
+            object_version: Some(region_version.clone()),
+            coverage: requested_bbox.clone(),
+            values: grid,
+            stats: stats.clone(),
+        };
+        let accepted_binding = AcceptedZarrResult {
+            generation: self.generation,
+            principal_hash: access.principal_hash.clone().ok_or_else(|| {
+                zarr_backend_error(omo_worker::zarr::service::ZarrServiceError::Authentication(
+                    omo_worker::zarr::auth::AuthError::IdentityUnverified,
+                ))
+            })?,
+            run_ref: run_ref.0.clone(),
+            manifest_id: manifest.manifest_id.clone(),
+            selection_id: selection_id.0.clone(),
+            checked_at_utc: manifest.checked_at_utc.clone(),
+            object_versions: target_objects.clone(),
+            metric_units,
+            complete: true,
+            sql_context: None,
+        };
+        let result = LoadFieldResult {
+            field_id: req.field_id.clone(),
+            run,
+            valid_time_utc: valid_time,
+            source_layout: SourceLayout::ZarrStatistics,
+            fallback_notice: None,
+            source_object,
+            object_version: Some(region_version.clone()),
+            stats,
+            coverage_bbox: requested_bbox,
+            scan_metrics,
+            readout_path: None,
+            zarr: Some(ZarrMapIdentity {
+                active_array,
+                run_ref,
+                selection_id,
+                region_version,
+            }),
+        };
+        self.accepted_zarr_fields
+            .insert(req.field_id.clone(), accepted_binding);
+        self.fields.insert(field);
+        serde_json::to_value(result).map_err(|error| error.to_string().into())
+    }
+
+    fn zarr_cache(&mut self, body: &Value) -> Result<Value, BackendError> {
+        use omo_protocol::zarr::{ZarrCacheAction, ZarrCacheRequest, ZarrCacheUsage};
+        use omo_worker::zarr::cache::BlockCache;
+
+        let request: ZarrCacheRequest = serde_json::from_value(body.clone()).map_err(|error| {
+            BackendError::typed(
+                FailKind::InvalidArgument(error.to_string()),
+                "invalid zarr_cache request",
+            )
+        })?;
+        request.validate().map_err(|error| {
+            BackendError::typed(
+                FailKind::InvalidArgument(error.to_string()),
+                "invalid zarr_cache request",
+            )
+        })?;
+        let data_dir = self
+            .bootstrap_config
+            .as_ref()
+            .ok_or("engine is not bootstrapped")?
+            .data_dir
+            .clone();
+        let access = self
+            .zarr
+            .verified_access_context()
+            .map_err(zarr_backend_error)?;
+        let principal = access.principal_hash.as_deref().ok_or_else(|| {
+            BackendError::typed(
+                FailKind::Capability("verified Zarr subject is unavailable".into()),
+                "verified Zarr subject is unavailable",
+            )
+        })?;
+        let retention_allowed = self
+            .zarr
+            .cache_retention_allowed()
+            .map_err(zarr_backend_error)?;
+        self.reset_zarr_cache_for_principal(principal);
+        match request.action {
+            ZarrCacheAction::Status => {
+                self.zarr_cache_for(&access);
+            }
+            ZarrCacheAction::Configure => {
+                let enabled = request.enabled.expect("validated cache configuration");
+                let requested_capacity = request
+                    .capacity_bytes
+                    .expect("validated cache configuration");
+                let capacity = requested_capacity
+                    .min(omo_worker::zarr::cache::MAX_PERSISTENT_CAPACITY_BYTES);
+                if !enabled {
+                    self.zarr_shard_index_cache.clear();
+                }
+                let cache = BlockCache::configure_for_principal(
+                    &data_dir,
+                    principal,
+                    enabled,
+                    capacity,
+                )
+                .map_err(|error| {
+                    BackendError::typed(
+                        FailKind::Query("private Zarr cache is unavailable".into()),
+                        format!("private Zarr cache is unavailable: {error}"),
+                    )
+                })?;
+                self.zarr_cache_epoch = cache.epoch();
+                self.zarr_cache = Some(std::sync::Arc::new(cache));
+                self.zarr_cache_enabled = enabled;
+                self.zarr_cache_capacity_bytes = capacity;
+            }
+            ZarrCacheAction::Clear => {
+                self.zarr_shard_index_cache.clear();
+                let _ = self.zarr_cache_for(&access);
+                if let Some(cache) = self.zarr_cache.as_ref() {
+                    self.zarr_cache_epoch = cache.clear().map_err(|error| {
+                        BackendError::typed(
+                            FailKind::Query("private Zarr cache clear failed".into()),
+                            format!("private Zarr cache clear failed: {error}"),
+                        )
+                    })?;
+                } else {
+                    self.zarr_cache_epoch = self.zarr_cache_epoch.wrapping_add(1);
+                }
+            }
+        }
+        let cache = self.zarr_cache.as_ref();
+        let last_checked_at = access
+            .last_verified_at()
+            .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|duration| omo_protocol::utc::format_utc_rfc3339(duration.as_secs() as i64));
+        let result = ZarrCacheUsage {
+            enabled: self.zarr_cache_enabled,
+            capacity_bytes: self.zarr_cache_capacity_bytes,
+            used_bytes: cache.map_or(0, |cache| cache.used_bytes() as u64),
+            disk_bytes: cache.map_or(0, |cache| cache.disk_bytes()),
+            cache_epoch: cache.map_or(self.zarr_cache_epoch, |cache| cache.epoch()),
+            last_checked_at,
+            retention_allowed,
+        };
+        serde_json::to_value(result).map_err(|error| error.to_string().into())
     }
 
     /// `map_render_tiles`: rasterize the visible tile batch from the cached numeric field and
@@ -3049,6 +6794,7 @@ impl WorkerBackend for EngineBackend {
                         });
                         continue;
                     };
+                    self.require_zarr_field_display(field_id)?;
                     let Some(field) = self.fields.get(field_id) else {
                         layer_errors.push(LayerError {
                             layer_id: layer.layer_id.clone(),
@@ -3056,14 +6802,16 @@ impl WorkerBackend for EngineBackend {
                         });
                         continue;
                     };
-                    let field_source_object = (field.source_layout
-                        == omo_protocol::map::SourceLayout::Icechunk
-                        && !field.source_object.is_empty())
+                    let field_source_object = (matches!(
+                        field.source_layout,
+                        omo_protocol::map::SourceLayout::Icechunk
+                            | omo_protocol::map::SourceLayout::ZarrStatistics
+                    ) && !field.source_object.is_empty())
                     .then(|| field.source_object.clone());
-                    let field_snapshot_id =
-                        (field.source_layout == omo_protocol::map::SourceLayout::Icechunk)
-                            .then(|| field.object_version.clone())
-                            .flatten();
+                    let field_snapshot_id = (field.source_layout
+                        == omo_protocol::map::SourceLayout::Icechunk)
+                        .then(|| field.object_version.clone())
+                        .flatten();
                     let mut raw_tiles = Vec::with_capacity(req.tiles.len());
                     {
                         let sampler = field.values.sampler();
@@ -3260,7 +7008,9 @@ impl WorkerBackend for EngineBackend {
         self.report_stage("reading");
         let req: InspectRequest =
             serde_json::from_value(body.clone()).map_err(|e| e.to_string())?;
-        let sample = match self.fields.peek(&req.field_id) {
+        self.require_zarr_field_display(&req.field_id)?;
+        let field = self.fields.peek(&req.field_id);
+        let sample = match field {
             Some(field) => omo_engine::map::inspect_field(
                 field,
                 req.latitude,
@@ -3273,6 +7023,9 @@ impl WorkerBackend for EngineBackend {
             latitude: req.latitude,
             longitude: req.longitude,
             sample,
+            source_layout: field.map(|field| field.source_layout),
+            source_object: field.map(|field| field.source_object.clone()),
+            object_version: field.and_then(|field| field.object_version.clone()),
         })
         .map_err(|e| e.to_string().into())
     }
@@ -3287,6 +7040,9 @@ impl WorkerBackend for EngineBackend {
         let req: SeriesRequest = serde_json::from_value(body.clone()).map_err(|e| e.to_string())?;
         let stations = read_canonical_stations(std::path::Path::new(&req.stations_ref))
             .map_err(|e| e.to_string())?;
+        if req.zarr.is_some() {
+            return self.series_zarr(req, &stations, started);
+        }
         if req.catalog_entry.layout.kind == ICECHUNK_LAYOUT_KIND {
             return self.series_icechunk(req, &stations, started);
         }
@@ -3438,6 +7194,7 @@ impl WorkerBackend for EngineBackend {
             run: forecast_run,
             effective_window: eff_window,
             plan: plan_name.to_owned(),
+            zarr: None,
             scan_metrics: serde_json::json!({
                 "version_token": version_after,
                 "bytes_read": bytes_read,
@@ -3454,15 +7211,132 @@ impl WorkerBackend for EngineBackend {
     }
 
     fn sql_session(&mut self, body: &Value) -> Result<Value, BackendError> {
-        let conn = self.conn.as_ref().ok_or("engine is not bootstrapped")?;
+        if self.conn.is_none() {
+            return Err("engine is not bootstrapped".into());
+        }
         let req: SqlSessionRequest =
             serde_json::from_value(body.clone()).map_err(|e| e.to_string())?;
-        let views = omo_engine::query::setup_sql_session(
+        if req.series_parquet.is_some() {
+            if let Some(conn) = self.conn.as_ref() {
+                clear_sql_views(conn);
+            }
+            self.zarr_sql_views_active = false;
+            self.active_zarr_sql_binding = None;
+            return Err(BackendError::typed(
+                FailKind::InvalidArgument(
+                    "SQL session accepts result ids, not caller-supplied result paths".into(),
+                ),
+                "SQL session accepts result ids, not caller-supplied result paths",
+            ));
+        }
+        let mut series_parquet = None;
+        let mut zarr_stats_context: Option<ZarrSqlContext> = None;
+        let mut zarr_views_active = false;
+        if let Some(result_id) = body.get("result_id").and_then(Value::as_str) {
+            let generation = body
+                .get("generation")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| {
+                    BackendError::typed(
+                        FailKind::InvalidArgument("SQL result generation is required".into()),
+                        "SQL result generation is required",
+                    )
+                })?;
+            let query = self
+                .query_by_result
+                .get(result_id)
+                .cloned()
+                .ok_or_else(|| {
+                    BackendError::typed(
+                        FailKind::SourceChanged,
+                        "SQL result is no longer available",
+                    )
+                })?;
+            if let Some(accepted) = self.accepted_zarr_results.get(result_id).cloned() {
+                if !accepted.permits(generation, &accepted.principal_hash)
+                    || generation != self.generation
+                {
+                    return Err(BackendError::typed(
+                        FailKind::SourceChanged,
+                        "SQL binding is stale or incomplete",
+                    ));
+                }
+                let access = match self.zarr.result_access_context() {
+                    Ok(access) => access,
+                    Err(error) => {
+                        self.invalidate_zarr_bindings();
+                        return Err(zarr_backend_error(error));
+                    }
+                };
+                if !access
+                    .principal_hash
+                    .as_deref()
+                    .is_some_and(|principal| accepted.permits(generation, principal))
+                {
+                    self.invalidate_zarr_bindings();
+                    return Err(BackendError::typed(
+                        FailKind::SourceChanged,
+                        "SQL binding belongs to a different or revoked subject",
+                    ));
+                }
+                series_parquet = trusted_parquet_path(&query.sql);
+                zarr_context_or_source_error(&series_parquet)?;
+                zarr_stats_context = accepted.sql_context.clone();
+                self.active_zarr_sql_binding = Some(accepted);
+                zarr_views_active = true;
+            } else if let Some(derived) = self.zarr_derived_results.get(result_id).cloned() {
+                let access = if generation == self.generation {
+                    self.zarr.result_access_context().ok()
+                } else {
+                    None
+                };
+                let matches_principal = access
+                    .as_ref()
+                    .and_then(|access| access.principal_hash.as_deref())
+                    == Some(derived.principal_hash.as_str());
+                if !matches_principal {
+                    self.invalidate_zarr_bindings();
+                    return Err(BackendError::typed(
+                        FailKind::SourceChanged,
+                        "Derived SQL binding belongs to a different or revoked subject",
+                    ));
+                }
+                series_parquet = trusted_parquet_path(&query.sql);
+                zarr_context_or_source_error(&series_parquet)?;
+                self.active_zarr_sql_binding = derived.source;
+                zarr_views_active = true;
+            } else if generation != self.generation {
+                return Err(BackendError::typed(
+                    FailKind::SourceChanged,
+                    "SQL result generation is stale",
+                ));
+            } else {
+                self.invalidate_zarr_bindings();
+                series_parquet = trusted_parquet_path(&query.sql);
+                if series_parquet.is_none() {
+                    return Err(BackendError::typed(
+                        FailKind::SourceChanged,
+                        "SQL result has no trusted local data binding",
+                    ));
+                }
+            }
+        } else {
+            self.invalidate_zarr_bindings();
+        }
+        let conn = self.conn.as_ref().ok_or("engine is not bootstrapped")?;
+        let result_id_ref = body.get("result_id").and_then(Value::as_str);
+        let views = build_sql_session_views(
             conn,
             &req.stations_ref,
-            req.series_parquet.as_deref(),
+            series_parquet.as_deref(),
+            conn.generation(),
+            result_id_ref.zip(zarr_stats_context.as_ref()),
         )
-        .map_err(|e| e.to_string())?;
+        .map_err(BackendError::from)?;
+        self.zarr_sql_views_active = zarr_views_active && series_parquet.is_some();
+        if !self.zarr_sql_views_active {
+            self.active_zarr_sql_binding = None;
+        }
         serde_json::to_value(SqlSessionResult { views }).map_err(|e| e.to_string().into())
     }
 
@@ -3554,20 +7428,108 @@ impl WorkerBackend for EngineBackend {
         if body.get("map_export").is_some() {
             return self.export_map_png(body);
         }
-        let conn = self.conn.as_ref().ok_or("engine is not bootstrapped")?;
-        let (sql, known_rows) = if let Some(sql) = body.get("sql").and_then(Value::as_str) {
+        if self.conn.is_none() {
+            return Err("engine is not bootstrapped".into());
+        }
+        let mut accepted_export_binding = None;
+        let mut export_transformations: Vec<String> = Vec::new();
+        let (sql, known_rows) = if let Some(id) = body.get("result_id").and_then(Value::as_str) {
+            let query = self.query_by_result.get(id).cloned().ok_or_else(|| {
+                BackendError::typed(
+                    FailKind::SourceChanged,
+                    "export result is no longer available",
+                )
+            })?;
+            if let Some(accepted) = self.accepted_zarr_results.get(id).cloned() {
+                if !accepted.permits(self.generation, &accepted.principal_hash) {
+                    return Err(BackendError::typed(
+                        FailKind::SourceChanged,
+                        "Zarr export result is incomplete or stale",
+                    ));
+                }
+                let access = match self.zarr.result_access_context() {
+                    Ok(access) => access,
+                    Err(error) => {
+                        self.invalidate_zarr_bindings();
+                        return Err(zarr_backend_error(error));
+                    }
+                };
+                if !access
+                    .principal_hash
+                    .as_deref()
+                    .is_some_and(|principal| accepted.permits(self.generation, principal))
+                {
+                    self.invalidate_zarr_bindings();
+                    return Err(BackendError::typed(
+                        FailKind::SourceChanged,
+                        "Zarr export authorization is revoked or belongs to another subject",
+                    ));
+                }
+                accepted_export_binding = Some(accepted);
+            } else if let Some(derived) = self.zarr_derived_results.get(id).cloned() {
+                let access = self.zarr.result_access_context().ok();
+                let matches_principal = access
+                    .as_ref()
+                    .and_then(|access| access.principal_hash.as_deref())
+                    == Some(derived.principal_hash.as_str());
+                if !matches_principal {
+                    self.invalidate_zarr_bindings();
+                    return Err(BackendError::typed(
+                        FailKind::SourceChanged,
+                        "Derived result export authorization is revoked or belongs to another subject",
+                    ));
+                }
+                let source = derived
+                    .source
+                    .or_else(|| self.active_zarr_sql_binding.clone())
+                    .filter(|binding| binding.permits(self.generation, &derived.principal_hash))
+                    .ok_or_else(|| {
+                        BackendError::typed(
+                            FailKind::SourceChanged,
+                            "Derived Zarr result is missing its trusted provenance binding",
+                        )
+                    })?;
+                accepted_export_binding = Some(source);
+                export_transformations = derived.transformations;
+            }
+            (query.sql.clone(), Some(query.rows))
+        } else if let Some(sql) = body.get("sql").and_then(Value::as_str) {
+            if self.sql_references_zarr_data(sql) {
+                let Some(principal) = self
+                    .zarr
+                    .result_access_context()
+                    .ok()
+                    .and_then(|access| access.principal_hash)
+                else {
+                    self.invalidate_zarr_bindings();
+                    return Err(zarr_backend_error(
+                        omo_worker::zarr::service::ZarrServiceError::RemoteUnavailable,
+                    ));
+                };
+                let source = self
+                    .active_zarr_sql_binding
+                    .clone()
+                    .filter(|binding| binding.permits(self.generation, &principal))
+                    .ok_or_else(|| {
+                        BackendError::typed(
+                            FailKind::SourceChanged,
+                            "SQL Zarr export is missing its trusted provenance binding",
+                        )
+                    })?;
+                accepted_export_binding = Some(source);
+                export_transformations.push("SQL query over local Zarr station_series".to_owned());
+            }
             (
                 sql.to_owned(),
                 body.get("row_count").and_then(Value::as_u64),
             )
         } else {
-            let id = body
-                .get("result_id")
-                .and_then(Value::as_str)
-                .ok_or("export sql or result_id is required")?;
-            let query = self.query_by_result.get(id).ok_or("unknown result_id")?;
-            (query.sql.clone(), Some(query.rows))
+            return Err(BackendError::typed(
+                FailKind::InvalidArgument("export sql or result_id is required".into()),
+                "export sql or result_id is required",
+            ));
         };
+        let conn = self.conn.as_ref().ok_or("engine is not bootstrapped")?;
         let target = PathBuf::from(
             body.get("target")
                 .and_then(Value::as_str)
@@ -3580,7 +7542,7 @@ impl WorkerBackend for EngineBackend {
             .get("format")
             .and_then(Value::as_str)
             .ok_or("export format is required")?;
-        let snapshot = body
+        let mut snapshot = body
             .get("job_snapshot")
             .cloned()
             .ok_or("export job snapshot is required")?;
@@ -3588,8 +7550,54 @@ impl WorkerBackend for EngineBackend {
             .get("overwrite_confirmed")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        if let Some(binding) = accepted_export_binding.as_ref() {
+            if let Some(ctx) = binding.sql_context.as_ref() {
+                let sampling = serde_json::json!({
+                    "kind": "station_series",
+                    "stations_sha256": snapshot.get("stations_hash").cloned().unwrap_or(Value::Null),
+                    "max_distance_m": snapshot.get("max_distance_m").cloned().unwrap_or(Value::Null),
+                });
+                let zarr_value = build_zarr_sidecar_json(
+                    omo_worker::zarr::provenance::ZarrProvenanceInput {
+                        manifest_id: binding.manifest_id.clone(),
+                        objects: binding.object_versions.clone(),
+                        group: ctx.group,
+                        reference_time_utc: ctx.reference_time_utc.clone(),
+                        window: ctx.window.clone(),
+                        metrics: ctx.metrics.clone(),
+                        metric_units: ctx.metric_units.clone(),
+                        valid_times_utc: ctx.valid_times_utc.clone(),
+                        requested_run: ctx.requested_run.clone(),
+                        checked_at_utc: binding.checked_at_utc.clone(),
+                        sampling,
+                        transformations: export_transformations,
+                    },
+                )?;
+                let obj = snapshot.as_object_mut().ok_or_else(|| {
+                    BackendError::typed(
+                        FailKind::InvalidArgument("export job snapshot must be an object".into()),
+                        "export job snapshot must be an object",
+                    )
+                })?;
+                obj.insert("zarr".to_owned(), zarr_value);
+                if obj.get("m1_sidecar").is_none_or(Value::is_null) {
+                    obj.insert(
+                        "m1_sidecar".to_owned(),
+                        serde_json::json!({
+                            "run": {"reference_time_utc": ctx.reference_time_utc},
+                            "window": ctx.window,
+                            "plan": omo_protocol::series::ZARR_STATISTICS_LAYOUT_KIND,
+                            "attribution": [omo_protocol::attribution::ZARR_ATTRIBUTION],
+                        }),
+                    );
+                }
+            }
+        }
         let stage_reporter = self.stage_reporter.clone();
-        let hash = omo_engine::export::export_sql_with_progress(
+        let fault_step = test_export_fault_step()?;
+        let zarr_service = &self.zarr;
+        let generation = self.generation;
+        let hash = omo_engine::export::export_sql_with_progress_and_commit(
             conn,
             &sql,
             &target,
@@ -3602,10 +7610,39 @@ impl WorkerBackend for EngineBackend {
                     reporter.set_stage(stage);
                 }
             },
+            |step| {
+                if let Some(binding) = accepted_export_binding.as_ref() {
+                    if step != omo_engine::export::ExportStep::SidecarMoved {
+                        let access = zarr_service
+                            .cached_offline_context()
+                            .map_err(|error| std::io::Error::other(error.to_string()))?;
+                        let Some(principal) = access.principal_hash.as_deref() else {
+                            return Err(std::io::Error::other(
+                                "Zarr export authorization is unavailable",
+                            ));
+                        };
+                        if !binding.permits(generation, principal) {
+                            return Err(std::io::Error::other("Zarr export authorization changed"));
+                        }
+                    }
+                }
+                terminate_after_export_step(fault_step, step);
+                Ok(())
+            },
         )
         .map_err(|e| e.to_string())?;
+        let sidecar: Value = serde_json::from_slice(&std::fs::read(
+            omo_engine::export::sidecar_path(&target),
+        ).map_err(|error| error.to_string())?)
+        .map_err(|error| error.to_string())?;
+        let expected_hash = sidecar.pointer("/data/sha256").and_then(Value::as_str);
+        if expected_hash != Some(hash.as_str())
+            || sha256_file(&target).map_err(|error| error.to_string())? != hash
+        {
+            return Err("export integrity check failed after commit".into());
+        }
         Ok(
-            serde_json::json!({"request_id":body.get("request_id"),"target":target,"sidecar":omo_engine::export::sidecar_path(&target),"data_sha256":hash}),
+            serde_json::json!({"request_id":body.get("request_id"),"target":target,"sidecar":omo_engine::export::sidecar_path(&target),"data_sha256":hash,"saved":true}),
         )
     }
 
@@ -3732,6 +7769,137 @@ fn data_source_kind_label(spec: &omo_protocol::data_source::DataSourceSpec) -> &
         DataSourceSpec::WebTile { .. } => "web_tile",
         DataSourceSpec::LocalPmtiles { .. } => "local_pmtiles",
     }
+}
+fn native_zarr_metric(
+    selector: &omo_protocol::data_source::ZarrStatisticsSelector,
+    array_name: &str,
+) -> Result<omo_protocol::zarr::ZarrMetric, BackendError> {
+    use omo_protocol::zarr::{ZarrMetric, ZarrStatistic};
+    let (variable, statistic) = [
+        ("_mean", ZarrStatistic::Mean),
+        ("_p10", ZarrStatistic::P10),
+        ("_p25", ZarrStatistic::P25),
+        ("_p50", ZarrStatistic::P50),
+        ("_p75", ZarrStatistic::P75),
+        ("_p90", ZarrStatistic::P90),
+    ]
+    .into_iter()
+    .find_map(|(suffix, statistic)| {
+        array_name
+            .strip_suffix(suffix)
+            .filter(|variable| !variable.is_empty())
+            .map(|variable| (variable.to_owned(), statistic))
+    })
+    .ok_or_else(|| {
+        BackendError::typed(
+            FailKind::InvalidArgument("native Zarr metric has an unsupported statistic".into()),
+            "native Zarr metric has an unsupported statistic",
+        )
+    })?;
+    Ok(ZarrMetric {
+        group: selector.group,
+        array_name: array_name.to_owned(),
+        variable,
+        statistic,
+    })
+}
+
+fn clear_sql_views(conn: &BootstrappedConn) {
+    let _ = omo_engine::query::clear_sql_series_views(conn);
+}
+fn clear_zarr_display_bindings(
+    fields: &mut omo_engine::map::FieldCache,
+    accepted_zarr_fields: &mut HashMap<String, AcceptedZarrResult>,
+) {
+    for field_id in accepted_zarr_fields.keys() {
+        fields.remove(field_id);
+    }
+    accepted_zarr_fields.clear();
+}
+
+impl EngineBackend {
+    fn invalidate_zarr_bindings(&mut self) {
+        for result_id in self.accepted_zarr_results.keys() {
+            self.query_by_result.remove(result_id);
+        }
+        for result_id in self.zarr_derived_results.keys() {
+            self.query_by_result.remove(result_id);
+        }
+        self.accepted_zarr_results.clear();
+        self.zarr_derived_results.clear();
+        self.active_zarr_sql_binding = None;
+        clear_zarr_display_bindings(&mut self.fields, &mut self.accepted_zarr_fields);
+        if let Some(conn) = self.conn.as_ref() {
+            clear_sql_views(conn);
+        }
+        self.zarr_sql_views_active = false;
+    }
+}
+
+fn zarr_context_or_source_error(
+    series_parquet: &Option<String>,
+) -> Result<(), BackendError> {
+    if series_parquet.is_none() {
+        return Err(BackendError::typed(
+            FailKind::SourceChanged,
+            "Zarr result has no trusted local data binding",
+        ));
+    }
+    Ok(())
+}
+
+fn build_sql_session_views(
+    conn: &BootstrappedConn,
+    stations_ref: &str,
+    series_parquet: Option<&str>,
+    generation: u64,
+    zarr_stats: Option<(&str, &ZarrSqlContext)>,
+) -> Result<Vec<String>, String> {
+    let mut views = omo_engine::query::setup_sql_session(conn, stations_ref, series_parquet)
+        .map_err(|e| e.to_string())?;
+    if let Some((result_id, context)) = zarr_stats {
+        if let Err(error) = omo_engine::query::setup_zarr_sql_session(
+            conn,
+            result_id,
+            generation,
+            &context.metrics,
+            &context.metric_units,
+            context.group,
+            &context.reference_time_utc,
+        ) {
+            clear_sql_views(conn);
+            return Err(error.to_string());
+        }
+        views.push("station_series_stats".to_owned());
+    }
+    Ok(views)
+}
+
+fn sha256_file(path: &std::path::Path) -> std::io::Result<String> {
+    use std::io::Read;
+    use sha2::Digest;
+    let mut file = std::fs::File::open(path)?;
+    let mut digest = sha2::Sha256::new();
+    let mut buffer = [0u8; 65536];
+    loop {
+        let count = file.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        sha2::Digest::update(&mut digest, &buffer[..count]);
+    }
+    Ok(format!("{:x}", sha2::Digest::finalize(digest)))
+}
+
+fn trusted_parquet_path(sql: &str) -> Option<String> {
+    sql.strip_prefix("SELECT * FROM read_parquet(")
+        .and_then(|query| query.strip_suffix(')'))
+        .and_then(|literal| {
+            literal
+                .strip_prefix('\'')?
+                .strip_suffix('\'')
+                .map(|path| path.replace("''", "'"))
+        })
 }
 
 fn regular_grid_from_arena_block(
@@ -3958,9 +8126,68 @@ mod tests {
     use omo_worker::server::WorkerBackend;
 
     use super::{
-        EngineBackend, parse_fault_commit_step, parse_window_utc, regular_grid_from_points,
-        snapshot_query_backend_error,
+        AcceptedZarrResult, EngineBackend, parse_fault_commit_step, parse_window_utc,
+        regular_grid_from_points, snapshot_query_backend_error,
     };
+
+    #[test]
+    fn zarr_forecast_run_accepts_every_hourly_cycle() {
+        use omo_worker::zarr::catalog::CandidateRun;
+
+        let candidate = CandidateRun {
+            reference_time_utc: "2026-01-01T13:00:00Z".into(),
+            is_processed: true,
+            max_lead_hours: 1,
+            lead_hours: vec![1],
+        };
+        let run = super::zarr_forecast_run(&candidate, None).unwrap();
+        assert_eq!(run.cycle, "13");
+        assert_eq!(run.valid_times, vec!["2026-01-01T14:00:00Z"]);
+
+        let invalid = CandidateRun {
+            reference_time_utc: "2026-01-01T24:00:00Z".into(),
+            ..candidate
+        };
+        assert!(super::zarr_forecast_run(&invalid, None).is_err());
+    }
+
+    #[test]
+    fn zarr_map_lead_requires_published_window_coordinate_and_valid_time() {
+        let window = omo_protocol::zarr::ZarrLeadWindow {
+            start_h: 6,
+            end_h: 12,
+        };
+        let selected = super::select_zarr_map_lead(
+            &[0.0, 6.0, 12.0, 18.0],
+            &[6, 12],
+            window,
+            "2026-01-01T00:00:00Z",
+            Some("2026-01-01T06:00:00Z"),
+        )
+        .unwrap();
+        assert_eq!(selected, (1, 6, "2026-01-01T06:00:00Z".into()));
+
+        assert!(
+            super::select_zarr_map_lead(
+                &[0.0, 6.0, 12.0, 18.0],
+                &[6],
+                window,
+                "2026-01-01T00:00:00Z",
+                Some("2026-01-01T12:00:00Z"),
+            )
+            .is_err()
+        );
+        assert!(
+            super::select_zarr_map_lead(
+                &[0.0, 6.0, 12.0, 18.0],
+                &[6, 12],
+                window,
+                "2026-01-01T00:00:00Z",
+                Some("2026-01-01T18:00:00Z"),
+            )
+            .is_err()
+        );
+    }
 
     use omo_engine::snapshot::{SnapshotError, query::SnapshotQueryError};
 
@@ -4718,7 +8945,10 @@ mod tests {
                 }
             }))
             .unwrap_err();
-        assert!(matches!(bad_selector.kind, Some(FailKind::InvalidArgument(_))));
+        assert!(matches!(
+            bad_selector.kind,
+            Some(FailKind::InvalidArgument(_))
+        ));
 
         // Reject embedded credentials in store_url.
         let bad_url = backend
@@ -4786,5 +9016,647 @@ mod tests {
         );
         assert_eq!(meta[0]["object_version"], "74SR2FAATS3DC9PB21Q0");
         assert_eq!(meta[0]["snapshot_id"], "74SR2FAATS3DC9PB21Q0");
+    }
+
+    #[test]
+    fn native_zarr_arrow_export_rejects_roi_outside_registered_map_selection() {
+        use omo_protocol::data_source::{DataSourceSpec, ZarrStatisticsSelector};
+        use omo_protocol::zarr::{RunRef, ZarrGroup};
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut backend = EngineBackend::default();
+        backend.bootstrap_config = Some(test_bootstrap_config(dir.path().to_path_buf(), true));
+        backend.result_root = dir.path().join("results");
+        backend.generation = 6;
+        let source_id = "native-export";
+        let run_ref = "registered-run";
+        backend
+            .sources
+            .register(
+                source_id,
+                DataSourceSpec::ZarrChunk {
+                    store_url: omo_protocol::zarr::ZARR_STATISTICS_ROOT.into(),
+                    variable: "temperature_2m_mean".into(),
+                    selector: serde_json::to_value(ZarrStatisticsSelector {
+                        kind: "wn3_statistics".into(),
+                        group: ZarrGroup::Res0p1,
+                        reference_time_utc: "2026-01-01T00:00:00Z".into(),
+                        lead_h: 1,
+                        run_ref: RunRef(run_ref.into()),
+                    })
+                    .unwrap(),
+                },
+            )
+            .unwrap();
+        let mut field = test_field();
+        field.field_id = source_id.into();
+        field.source_layout = omo_protocol::map::SourceLayout::ZarrStatistics;
+        field.coverage = omo_protocol::map::MapBbox {
+            lat_min: 30.0,
+            lat_max: 40.0,
+            lon_spans: vec![[100.0, 110.0]],
+        };
+        backend.fields.insert(field);
+        backend.accepted_zarr_fields.insert(
+            source_id.into(),
+            AcceptedZarrResult {
+                generation: 6,
+                principal_hash: "principal".into(),
+                run_ref: run_ref.into(),
+                manifest_id: "a".repeat(64),
+                selection_id: "selection".into(),
+                checked_at_utc: "2026-12-22T00:01:00Z".into(),
+                object_versions: vec![omo_protocol::zarr::ObjectVersion {
+                    bucket: "bucket".into(),
+                    key: "key".into(),
+                    generation: "1".into(),
+                    size: 1,
+                }],
+                metric_units: Vec::new(),
+                complete: true,
+                sql_context: None,
+            },
+        );
+
+        let error = backend
+            .source_export_arrow(&json!({
+                "request_id": 71,
+                "source_id": source_id,
+                "roi_bbox": {"lat_min": 31.0, "lat_max": 39.0, "lon_spans": [[111.0, 120.0]]},
+                "zoom": 1,
+                "max_rows": 100
+            }))
+            .unwrap_err();
+        assert!(matches!(error.kind, Some(FailKind::InvalidArgument(_))));
+        assert!(
+            !dir.path()
+                .join("results/g6/source-native-export-71.arrow")
+                .exists()
+        );
+    }
+
+    #[test]
+    fn zarr_result_binding_rejects_forged_subject_stale_generation_and_partial_export() {
+        let binding = AcceptedZarrResult {
+            generation: 7,
+            principal_hash: "verified-subject".into(),
+            run_ref: "worker-run".into(),
+            manifest_id: "manifest".into(),
+            selection_id: "selection".into(),
+            checked_at_utc: "2026-12-22T00:01:00Z".into(),
+            object_versions: vec![omo_protocol::zarr::ObjectVersion {
+                bucket: "bucket".into(),
+                key: "array/chunk".into(),
+                generation: "12".into(),
+                size: 128,
+            }],
+            metric_units: Vec::new(),
+            complete: true,
+            sql_context: None,
+        };
+        assert!(binding.permits(7, "verified-subject"));
+        assert!(!binding.permits(7, "forged-subject"));
+        assert!(!binding.permits(6, "verified-subject"));
+
+        let mut partial = binding;
+        partial.complete = false;
+        assert!(!partial.permits(7, "verified-subject"));
+    }
+
+    #[test]
+    fn revoking_a_zarr_subject_removes_all_sql_and_display_bindings() {
+        let mut backend = EngineBackend::default();
+        backend.conn = Some(omo_engine::conn::BootstrappedConn::from_test_connection(
+            duckdb::Connection::open_in_memory().unwrap(),
+        ));
+        backend.query_by_result = std::collections::HashMap::from([
+            ("zarr-1".to_owned(), QueryInfo { sql: "select 1".into(), rows: 1 }),
+            ("zarr-2".to_owned(), QueryInfo { sql: "select 2".into(), rows: 1 }),
+            ("derived-1".to_owned(), QueryInfo { sql: "select 3".into(), rows: 1 }),
+            ("plain-1".to_owned(), QueryInfo { sql: "select 4".into(), rows: 1 }),
+        ]);
+        let accepted_result = test_accepted_binding(1);
+        backend.accepted_zarr_results = std::collections::HashMap::from([
+            ("zarr-1".to_owned(), accepted_result.clone()),
+            ("zarr-2".to_owned(), accepted_result.clone()),
+        ]);
+        backend.zarr_derived_results = std::collections::HashMap::from([(
+            "derived-1".to_owned(),
+            super::ZarrDerivedBinding {
+                principal_hash: "principal".to_owned(),
+                source: Some(accepted_result),
+                transformations: Vec::new(),
+            },
+        )]);
+        backend.zarr_sql_views_active = true;
+        backend.invalidate_zarr_bindings();
+        assert_eq!(backend.query_by_result.len(), 1);
+        assert!(backend.query_by_result.contains_key("plain-1"));
+        assert!(backend.accepted_zarr_results.is_empty());
+        assert!(backend.zarr_derived_results.is_empty());
+        assert!(backend.accepted_zarr_fields.is_empty());
+        assert!(backend.active_zarr_sql_binding.is_none());
+        assert!(!backend.zarr_sql_views_active);
+    }
+
+    #[test]
+    fn committed_export_digest_matches_the_published_file() {
+        use sha2::Digest;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("result.csv");
+        std::fs::write(&path, b"station,value\nA1,1\n").unwrap();
+        assert_eq!(
+            super::sha256_file(&path).unwrap(),
+            format!("{:x}", sha2::Sha256::digest(b"station,value\nA1,1\n"))
+        );
+        std::fs::write(&path, b"modified after commit").unwrap();
+        assert_ne!(
+            super::sha256_file(&path).unwrap(),
+            format!("{:x}", sha2::Sha256::digest(b"station,value\nA1,1\n"))
+        );
+    }
+
+    #[test]
+    fn zarr_worker_errors_emit_contract_stable_kinds_and_details() {
+        use omo_worker::zarr::{reader::ReaderError, service::ZarrServiceError, store::StoreError};
+
+        let cases = [
+            (
+                ZarrServiceError::Store(StoreError::Timeout),
+                FailKind::Timeout,
+            ),
+            (
+                ZarrServiceError::Store(StoreError::RetryExhausted),
+                FailKind::Query("retry_exhausted".into()),
+            ),
+            (
+                ZarrServiceError::Store(StoreError::OfflineUnavailable),
+                FailKind::Capability("remote_unavailable".into()),
+            ),
+            (
+                ZarrServiceError::Store(StoreError::NetworkUnreachable),
+                FailKind::Capability("remote_unavailable".into()),
+            ),
+            (
+                ZarrServiceError::Store(StoreError::ChecksumMismatch),
+                FailKind::Query("corrupt_range".into()),
+            ),
+            (
+                ZarrServiceError::Store(StoreError::InvalidVersion),
+                FailKind::SourceChanged,
+            ),
+            (
+                ZarrServiceError::Store(StoreError::Unauthorized),
+                FailKind::Capability("reauth_required".into()),
+            ),
+            (
+                ZarrServiceError::Store(StoreError::AccessDenied),
+                FailKind::Capability("access_denied".into()),
+            ),
+            (
+                ZarrServiceError::Authentication(
+                    omo_worker::zarr::auth::AuthError::CredentialsUnavailable,
+                ),
+                FailKind::Capability("login_required".into()),
+            ),
+            (
+                ZarrServiceError::Store(StoreError::Cancelled),
+                FailKind::Cancelled(omo_protocol::state::CancelLevel::Interrupt),
+            ),
+        ];
+        for (error, expected) in cases {
+            assert_eq!(super::zarr_backend_error(error).kind, Some(expected));
+        }
+
+        for (error, detail) in [
+            (ReaderError::CorruptRange, "corrupt_range"),
+            (ReaderError::Decode, "decode_error"),
+        ] {
+            let backend = super::zarr_reader_operation_error(error).into_backend();
+            assert_eq!(backend.kind, Some(FailKind::Query(detail.into())));
+        }
+    }
+
+    #[test]
+    fn zarr_tiles_and_inspect_refuse_and_purge_unauthorized_local_fields() {
+        use omo_protocol::map::SourceLayout;
+
+        let zarr_binding = |generation: u64| AcceptedZarrResult {
+            generation,
+            principal_hash: "principal".into(),
+            run_ref: "run".into(),
+            manifest_id: "manifest".into(),
+            selection_id: "selection".into(),
+            checked_at_utc: "2026-12-22T00:01:00Z".into(),
+            object_versions: vec![omo_protocol::zarr::ObjectVersion {
+                bucket: "bucket".into(),
+                key: "key".into(),
+                generation: "1".into(),
+                size: 128,
+            }],
+            metric_units: Vec::new(),
+            complete: true,
+            sql_context: None,
+        };
+        let make_zarr_field = || {
+            let mut field = test_field();
+            field.source_layout = SourceLayout::ZarrStatistics;
+            field
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let tiles_body = json!({
+            "request_id": 91,
+            "result_id": "tiles-zarr",
+            "field_id": "field-1",
+            "revision": 1,
+            "color_scale": {"palette": "viridis", "min": 1.0, "max": 4.0},
+            "layers": [{"layer_id": "forecast", "kind": "forecast_field", "path": null}],
+            "tiles": [{"z": 1, "x": 0, "y": 0}]
+        });
+        let inspect_body = serde_json::to_value(omo_protocol::map::InspectRequest {
+            field_id: "field-1".into(),
+            latitude: 0.0,
+            longitude: 0.0,
+            max_distance_m: 10_000,
+        })
+        .unwrap();
+
+        // map_render_tiles must refuse and remove a Zarr field without a live authorized session.
+        {
+            let mut backend = EngineBackend::default();
+            backend.result_root = dir.path().join("results-a");
+            backend.generation = 9;
+            backend.fields.insert(make_zarr_field());
+            let binding = zarr_binding(9);
+            backend
+                .accepted_zarr_fields
+                .insert("field-1".into(), binding);
+            let error = backend.map_render_tiles(&tiles_body).unwrap_err();
+            assert_eq!(
+                error.kind,
+                Some(FailKind::Capability("reauth_required".into()))
+            );
+            assert!(backend.fields.peek("field-1").is_none());
+            assert!(!backend.accepted_zarr_fields.contains_key("field-1"));
+        }
+
+        // map_inspect must refuse and remove it too.
+        {
+            let mut backend = EngineBackend::default();
+            backend.result_root = dir.path().join("results-b");
+            backend.generation = 9;
+            backend.fields.insert(make_zarr_field());
+            let binding = zarr_binding(9);
+            backend
+                .accepted_zarr_fields
+                .insert("field-1".into(), binding);
+            let error = backend.map_inspect(&inspect_body).unwrap_err();
+            assert_eq!(
+                error.kind,
+                Some(FailKind::Capability("reauth_required".into()))
+            );
+            assert!(backend.fields.peek("field-1").is_none());
+            assert!(!backend.accepted_zarr_fields.contains_key("field-1"));
+        }
+
+        // Non-Zarr fields are unaffected by Zarr session state.
+        {
+            let mut backend = EngineBackend::default();
+            backend.result_root = dir.path().join("results-c");
+            backend.generation = 9;
+            backend.fields.insert(test_field());
+            let value = backend.map_inspect(&inspect_body).unwrap();
+            let parsed: omo_protocol::map::InspectResult =
+                serde_json::from_value(value).unwrap();
+            assert_eq!(parsed.source_layout, Some(SourceLayout::DataSpatial));
+        }
+    }
+
+    use super::{QueryInfo, ZarrSqlContext};
+
+    fn test_zarr_sql_context() -> ZarrSqlContext {
+        ZarrSqlContext {
+            group: omo_protocol::zarr::ZarrGroup::Res0p1,
+            reference_time_utc: "2026-12-22T00:00:00Z".into(),
+            metrics: vec![omo_protocol::zarr::ZarrMetric {
+                group: omo_protocol::zarr::ZarrGroup::Res0p1,
+                array_name: "temperature_2m_mean".into(),
+                variable: "temperature_2m".into(),
+                statistic: omo_protocol::zarr::ZarrStatistic::Mean,
+            }],
+            metric_units: vec![omo_protocol::series::ZarrMetricUnit {
+                array_name: "temperature_2m_mean".into(),
+                source_unit: "K".into(),
+                display_unit: "°C".into(),
+                conversion: Some("K_to_C".into()),
+            }],
+            window: omo_protocol::zarr::ZarrLeadWindow {
+                start_h: 1,
+                end_h: 1,
+            },
+            valid_times_utc: vec!["2026-12-22T01:00:00Z".to_owned()],
+            requested_run: "explicit".to_owned(),
+        }
+    }
+
+    #[test]
+    fn zarr_sidecar_provenance_builder_passes_strict_engine_validation() {
+        use omo_protocol::attribution::ZarrLicenseKind;
+        let now_sec = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let past = omo_protocol::utc::format_utc_rfc3339(now_sec - 3 * 3600);
+        let future = omo_protocol::utc::format_utc_rfc3339(now_sec + 3 * 3600);
+        let group = omo_protocol::zarr::ZarrGroup::Res0p1;
+        let metric = omo_protocol::zarr::ZarrMetric {
+            group,
+            array_name: "temperature_2m_mean".into(),
+            variable: "temperature_2m".into(),
+            statistic: omo_protocol::zarr::ZarrStatistic::Mean,
+        };
+        let object = omo_protocol::zarr::ObjectVersion {
+            bucket: "weathernext_3_0_0_statistics".into(),
+            key: "zarr/predictions.zarr/res_0p1/temperature_2m_mean/c/0/0/0/0".into(),
+            generation: "123456".into(),
+            size: 4096,
+        };
+        let value = super::build_zarr_sidecar_json(
+            omo_worker::zarr::provenance::ZarrProvenanceInput {
+                manifest_id: "a".repeat(64),
+                objects: vec![object],
+                group,
+                reference_time_utc: "2026-12-22T00:00:00Z".into(),
+                window: omo_protocol::zarr::ZarrLeadWindow {
+                    start_h: 1,
+                    end_h: 24,
+                },
+                metrics: vec![metric.clone()],
+                metric_units: vec![omo_protocol::series::ZarrMetricUnit {
+                    array_name: metric.array_name,
+                    source_unit: "K".into(),
+                    display_unit: "K".into(),
+                    conversion: None,
+                }],
+                valid_times_utc: vec![past, future],
+                requested_run: "explicit".to_owned(),
+                checked_at_utc: "2026-12-22T00:05:00Z".to_owned(),
+                sampling: serde_json::json!({"kind": "test"}),
+                transformations: Vec::new(),
+            },
+        )
+        .unwrap();
+        assert_eq!(value["metrics"][0]["source_unit"], "K");
+        assert_eq!(value["metrics"][0]["display_unit"], "K");
+        assert_eq!(value["checked_at_utc"], "2026-12-22T00:05:00Z");
+        assert!(
+            value["terms"]
+                .as_str()
+                .unwrap()
+                .contains(omo_protocol::attribution::ZARR_REALTIME_TERMS)
+        );
+        let parsed = omo_engine::export::parse_zarr_attribution(&value).unwrap();
+        assert_eq!(parsed.terms_segments.len(), 2);
+        assert_eq!(parsed.terms_segments[0].kind, ZarrLicenseKind::Historical);
+        assert_eq!(parsed.terms_segments[1].kind, ZarrLicenseKind::Realtime);
+    }
+
+    #[test]
+    fn zarr_fault_sql_session_registers_stats_view_and_revokes_on_invalidation() {
+        let dir = tempfile::tempdir().unwrap();
+        let stations = dir.path().join("stations.csv");
+        let parquet = dir.path().join("series.parquet");
+        std::fs::write(&stations, "station_id,latitude,longitude\nS1,34.3,108.9\n").unwrap();
+        let conn = omo_engine::conn::BootstrappedConn::from_test_connection(
+            duckdb::Connection::open_in_memory().unwrap(),
+        );
+        {
+            let db = conn.connection_for_test().unwrap();
+            db.execute_batch(&format!(
+                "COPY (SELECT * FROM (VALUES \
+                 ('S1', 'temperature_2m_mean', '2026-12-22T01:00:00Z'::TIMESTAMPTZ, 273.5, 34.3, 108.9, 0.0, 'obj', 'v1'), \
+                 ('S1', 'temperature_2m_mean', '2026-12-22T02:00:00Z'::TIMESTAMPTZ, 275.0, 34.3, 108.9, 0.0, 'obj', 'v1')) \
+                 AS t(station_id, variable, valid_time, value, grid_lat, grid_lon, distance_m, source_object, object_version)) \
+                 TO '{}' (FORMAT PARQUET)",
+                parquet.to_string_lossy().replace('\'', "''")
+            ))
+            .unwrap();
+        }
+        let parquet_str = parquet.to_string_lossy().to_string();
+        let stations_str = stations.to_string_lossy().to_string();
+        let context = test_zarr_sql_context();
+        let generation = conn.generation();
+        let views = super::build_sql_session_views(
+            &conn,
+            &stations_str,
+            Some(&parquet_str),
+            generation,
+            Some(("zarr-sql-1", &context)),
+        )
+        .unwrap();
+        assert_eq!(views, vec!["stations", "station_series", "station_series_stats"]);
+
+        // Exact sample query from contracts/workbench.md.
+        let db = conn.connection_for_test().unwrap();
+        {
+            let mut stmt = db
+                .prepare(
+                    "SELECT station_id, physical_variable, statistic, source_unit, \
+                     count(*) AS positions, count(value) AS observed, avg(value) AS average_value \
+                     FROM station_series_stats \
+                     GROUP BY station_id, physical_variable, statistic, source_unit \
+                     ORDER BY station_id, physical_variable, statistic, source_unit",
+                )
+                .unwrap();
+            let row = stmt
+                .query_row([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, i64>(4)?,
+                        row.get::<_, i64>(5)?,
+                        row.get::<_, f64>(6)?,
+                    ))
+                })
+                .unwrap();
+            assert_eq!(row.0, "S1");
+            assert_eq!(row.1, "temperature_2m");
+            assert_eq!(row.2, "mean");
+            assert_eq!(row.3, "K");
+            assert_eq!((row.4, row.5), (2, 2));
+            assert!((row.6 - 274.25).abs() < 1e-9);
+        }
+        let leads: Vec<i64> = db
+            .prepare("SELECT lead_h FROM station_series_stats ORDER BY lead_h")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(leads, vec![1, 2]);
+
+        // Switching to a non-Zarr result must drop the extended stats view.
+        super::build_sql_session_views(&conn, &stations_str, None, generation, None).unwrap();
+        let db = conn.connection_for_test().unwrap();
+        let stats_exists: bool = db
+            .query_row(
+                "SELECT count(*) > 0 FROM duckdb_views() WHERE view_name = 'station_series_stats'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(!stats_exists);
+
+        // Rebuild Zarr views, then verify revocation removes both views and bindings.
+        super::build_sql_session_views(
+            &conn,
+            &stations_str,
+            Some(&parquet_str),
+            generation,
+            Some(("zarr-sql-1", &context)),
+        )
+        .unwrap();
+        let mut backend = EngineBackend::default();
+        backend.conn = Some(conn);
+        backend.zarr_parquet_paths.insert(parquet_str.clone());
+        backend.zarr_sql_views_active = true;
+        backend.query_by_result.insert(
+            "zarr-sql-1".into(),
+            QueryInfo { sql: format!("SELECT * FROM read_parquet('{parquet_str}')"), rows: 2 },
+        );
+        backend.query_by_result.insert(
+            "derived-1".into(),
+            QueryInfo { sql: format!("SELECT * FROM read_parquet('{parquet_str}') WHERE value > 1"), rows: 1 },
+        );
+        backend.zarr_derived_results.insert(
+            "derived-1".into(),
+            super::ZarrDerivedBinding {
+                principal_hash: "principal".into(),
+                source: None,
+                transformations: Vec::new(),
+            },
+        );
+        {
+            let mut binding = test_accepted_binding(9);
+            binding.sql_context = Some(context);
+            backend.accepted_zarr_results.insert("zarr-sql-1".into(), binding);
+        }
+        assert!(backend.sql_references_zarr_data(&format!("SELECT * FROM read_parquet('{parquet_str}')")));
+
+        backend.invalidate_zarr_bindings();
+        assert!(backend.query_by_result.is_empty());
+        assert!(backend.accepted_zarr_results.is_empty());
+        assert!(backend.zarr_derived_results.is_empty());
+        assert!(backend.active_zarr_sql_binding.is_none());
+        assert!(!backend.zarr_sql_views_active);
+        // Physical Zarr parquet paths remain blocklisted so raw SQL cannot bypass auth later.
+        assert!(backend.sql_references_zarr_data(&format!("SELECT * FROM read_parquet('{parquet_str}')")));
+        let db = backend.conn.as_ref().unwrap().connection_for_test().unwrap();
+        let remaining: i64 = db
+            .query_row(
+                "SELECT count(*) FROM duckdb_views() WHERE view_name IN ('station_series', 'station_series_stats')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(remaining, 0);
+    }
+
+    #[test]
+    fn zarr_fault_query_and_export_cannot_bypass_zarr_bindings() {
+        let dir = tempfile::tempdir().unwrap();
+        let parquet = dir.path().join("zarr-secret.parquet");
+        let parquet_str = parquet.to_string_lossy().to_string();
+        let mut backend = EngineBackend::default();
+        backend.conn = Some(omo_engine::conn::BootstrappedConn::from_test_connection(
+            duckdb::Connection::open_in_memory().unwrap(),
+        ));
+        backend.result_root = dir.path().join("results");
+        backend.generation = 9;
+        backend.zarr_parquet_paths.insert(parquet_str.clone());
+        backend.query_by_result.insert(
+            "protected".into(),
+            QueryInfo { sql: format!("SELECT * FROM read_parquet('{parquet_str}')"), rows: 3 },
+        );
+        let mut binding = test_accepted_binding(9);
+        binding.sql_context = Some(test_zarr_sql_context());
+        backend.accepted_zarr_results.insert("protected".into(), binding);
+
+        // Caller query must not overwrite the SQL behind an accepted Zarr result_id.
+        let collision = backend.query(&json!({
+            "sql": "SELECT 999 AS value",
+            "result_id": "protected",
+            "purpose": "preview",
+            "limits": {"rows": 10, "bytes": 10000}
+        }));
+        assert!(matches!(
+            collision.unwrap_err().kind,
+            Some(FailKind::InvalidArgument(_))
+        ));
+        assert!(backend
+            .query_by_result
+            .get("protected")
+            .unwrap()
+            .sql
+            .contains("zarr-secret.parquet"));
+
+        // Raw SQL against a known Zarr parquet without verified access is refused.
+        let raw_sql = format!("SELECT * FROM read_parquet('{parquet_str}')");
+        let query_error = backend.query(&json!({
+            "sql": raw_sql,
+            "result_id": "derived-unauth",
+            "purpose": "preview",
+            "limits": {"rows": 10, "bytes": 10000}
+        })).unwrap_err();
+        assert_eq!(
+            query_error.kind,
+            Some(FailKind::Capability("remote_unavailable".into()))
+        );
+        assert!(!backend.query_by_result.contains_key("derived-unauth"));
+
+        // Raw SQL export against a Zarr parquet without verified access is refused before writing.
+        let target = dir.path().join("unauthorized.csv");
+        let export_error = backend.export(&json!({
+            "sql": raw_sql,
+            "target": target.to_string_lossy(),
+            "format": "csv",
+            "job_snapshot": {}
+        })).unwrap_err();
+        assert!(matches!(export_error.kind, Some(FailKind::Capability(_))));
+        assert!(!target.exists());
+        assert!(backend.accepted_zarr_results.is_empty());
+
+        // Bound result_id export also refuses once bindings were invalidated.
+        let export_bound = backend.export(&json!({
+            "result_id": "protected",
+            "target": target.to_string_lossy(),
+            "format": "csv",
+            "job_snapshot": {}
+        }));
+        assert!(export_bound.is_err());
+        assert!(!target.exists());
+    }
+
+    fn test_accepted_binding(generation: u64) -> AcceptedZarrResult {
+        AcceptedZarrResult {
+            generation,
+            principal_hash: "principal".into(),
+            run_ref: "run".into(),
+            manifest_id: "a".repeat(64),
+            selection_id: "selection".into(),
+            checked_at_utc: "2026-12-22T00:01:00Z".into(),
+            object_versions: vec![omo_protocol::zarr::ObjectVersion {
+                bucket: "bucket".into(),
+                key: "key".into(),
+                generation: "1".into(),
+                size: 1,
+            }],
+            metric_units: Vec::new(),
+            complete: true,
+            sql_context: None,
+        }
     }
 }

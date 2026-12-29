@@ -1,0 +1,78 @@
+{
+  "scope": "ui_map_sc004_negative_tests",
+  "all_negatives_returned_1": true,
+  "cases": [
+    {
+      "case": "3_of_48_sync_over_100ms_drops_below_95pct",
+      "strict_rc": 1,
+      "report_mode_rc_for_case_1": 0,
+      "failed_checks": [
+        "hot48_under100_sync_at_least_95_percent"
+      ]
+    },
+    {
+      "case": "wrong_final_label_cannot_be_hidden_by_booleans",
+      "strict_rc": 1,
+      "report_mode_rc_for_case_1": null,
+      "failed_checks": [
+        "hot48_zero_wrong_time_labels"
+      ]
+    },
+    {
+      "case": "tampered_expected_utc_sequence_rejected",
+      "strict_rc": 1,
+      "report_mode_rc_for_case_1": null,
+      "failed_checks": [
+        "hot48_sequence_is_leads_1_to_48_from_run_ref"
+      ]
+    },
+    {
+      "case": "cross_48_to_49_wrong_time_label_rejected",
+      "strict_rc": 1,
+      "report_mode_rc_for_case_1": null,
+      "failed_checks": [
+        "cross_48_to_49_completed_and_time_correct"
+      ]
+    },
+    {
+      "case": "cache_nonzero_bytes_rejected_despite_verified_true",
+      "strict_rc": 1,
+      "report_mode_rc_for_case_1": null,
+      "failed_checks": [
+        "cache_clear_logical_zero_and_restricted_hidden"
+      ]
+    },
+    {
+      "case": "palette_value_change_rejected",
+      "strict_rc": 1,
+      "report_mode_rc_for_case_1": null,
+      "failed_checks": [
+        "palette_values_and_valid_time_unchanged"
+      ]
+    },
+    {
+      "case": "play_pause_not_verified_rejected",
+      "strict_rc": 1,
+      "report_mode_rc_for_case_1": null,
+      "failed_checks": [
+        "play_pause_entered_advanced_and_stopped"
+      ]
+    },
+    {
+      "case": "jump_24_wrong_label_rejected_despite_ok_true",
+      "strict_rc": 1,
+      "report_mode_rc_for_case_1": null,
+      "failed_checks": [
+        "jump_24_label_correct"
+      ]
+    },
+    {
+      "case": "missing_ui_evidence_with_require_gate_flag",
+      "strict_rc": 1,
+      "report_mode_rc_for_case_1": null,
+      "failed_checks": [
+        "require_ui_map_gates_requires_input_json"
+      ]
+    }
+  ]
+}

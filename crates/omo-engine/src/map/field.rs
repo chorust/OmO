@@ -19,6 +19,65 @@ impl GridValues {
         Self::O1280Dense(vec![f32::NAN; O1280::points() as usize])
     }
 
+    /// Map a north-up geographic extraction onto the engine's regular-grid representation.
+    /// Axis coordinates must describe one regular grid; dateline-spanning longitudes are
+    /// unwrapped in their supplied order before spacing is checked.
+    pub fn from_region_axes(
+        latitudes: &[f64],
+        longitudes: &[f64],
+        values: &[Option<f64>],
+        unit: &str,
+    ) -> Result<(Self, FieldStats), &'static str> {
+        let cells = latitudes
+            .len()
+            .checked_mul(longitudes.len())
+            .ok_or("region dimensions overflow")?;
+        if cells != values.len() {
+            return Err("region values do not match axes");
+        }
+        if latitudes.is_empty() || longitudes.is_empty() {
+            let grid = RegularGrid {
+                lat_top: latitudes.first().copied().unwrap_or(0.0),
+                lon_west: longitudes.first().copied().unwrap_or(0.0),
+                dlat: 1.0,
+                dlon: 1.0,
+                nx: longitudes.len(),
+                ny: latitudes.len(),
+                values: Vec::new(),
+            };
+            return Ok((Self::Regular(grid), compute_stats(&[], unit)));
+        }
+        if latitudes.iter().any(|v| !v.is_finite()) || longitudes.iter().any(|v| !v.is_finite()) {
+            return Err("region axes must be finite");
+        }
+        let dlat = regular_spacing(latitudes, false, 90.0)
+            .ok_or("latitude axis is not north-up regular")?;
+        let unwrapped = unwrap_longitudes(longitudes)?;
+        let dlon = regular_spacing(&unwrapped, true, 360.0)
+            .ok_or("longitude axis is not eastward regular")?;
+        let converted = values
+            .iter()
+            .map(|value| {
+                value
+                    .filter(|v| v.is_finite())
+                    .map_or(f32::NAN, |v| v as f32)
+            })
+            .collect::<Vec<_>>();
+        let stats = compute_stats(&converted, unit);
+        Ok((
+            Self::Regular(RegularGrid {
+                lat_top: latitudes[0],
+                lon_west: unwrapped[0],
+                dlat,
+                dlon,
+                nx: longitudes.len(),
+                ny: latitudes.len(),
+                values: converted,
+            }),
+            stats,
+        ))
+    }
+
     pub fn as_slice(&self) -> &[f32] {
         match self {
             Self::O1280Dense(values) => values,
@@ -69,7 +128,98 @@ impl CachedField {
     }
 }
 
+fn regular_spacing(axis: &[f64], ascending: bool, coordinate_limit: f64) -> Option<f64> {
+    if axis.len() < 2 {
+        return Some(1.0);
+    }
+    let first = axis[1] - axis[0];
+    if !first.is_finite() || (ascending && first <= 0.0) || (!ascending && first >= 0.0) {
+        return None;
+    }
+    let step = first.abs();
+    let tolerance = (step.abs().max(1.0) * 1e-9).max(f64::from(f32::EPSILON) * coordinate_limit);
+    axis.windows(2)
+        .all(|pair| {
+            let delta = pair[1] - pair[0];
+            (delta.abs() - step).abs() <= tolerance
+                && if ascending { delta > 0.0 } else { delta < 0.0 }
+        })
+        .then_some(step)
+}
+
+fn unwrap_longitudes(axis: &[f64]) -> Result<Vec<f64>, &'static str> {
+    let mut result = Vec::with_capacity(axis.len());
+    result.push(axis[0]);
+    for &lon in &axis[1..] {
+        let mut unwrapped = lon;
+        while unwrapped <= *result.last().unwrap() - 180.0 {
+            unwrapped += 360.0;
+        }
+        while unwrapped > *result.last().unwrap() + 180.0 {
+            unwrapped -= 360.0;
+        }
+        result.push(unwrapped);
+    }
+    Ok(result)
+}
+
 /// Minimum, maximum and finite-cell count over a value slice.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_dateline_region_to_north_up_regular_grid_and_stats() {
+        let (values, stats) = GridValues::from_region_axes(
+            &[1.0, 0.0],
+            &[179.0, -180.0, -179.0],
+            &[Some(2.0), None, Some(4.0), Some(6.0), Some(8.0), Some(10.0)],
+            "K",
+        )
+        .unwrap();
+        let GridValues::Regular(grid) = values else {
+            panic!("expected regular grid")
+        };
+        assert_eq!(
+            (grid.lat_top, grid.lon_west, grid.dlat, grid.dlon),
+            (1.0, 179.0, 1.0, 1.0)
+        );
+        assert_eq!(grid.values[0], 2.0);
+        assert!(grid.values[1].is_nan());
+        assert_eq!(&grid.values[2..], &[4.0, 6.0, 8.0, 10.0]);
+        assert_eq!((stats.valid_count, stats.min, stats.max), (5, 2.0, 10.0));
+    }
+
+    #[test]
+    fn maps_float32_rounded_zarr_axes() {
+        let latitudes = [37.9_f64, 37.8, 37.7].map(|value| f64::from(value as f32));
+        let longitudes = [237.0_f64, 237.1, 237.2].map(|value| {
+            let value = f64::from(value as f32);
+            (value + 180.0).rem_euclid(360.0) - 180.0
+        });
+        let (values, _) =
+            GridValues::from_region_axes(&latitudes, &longitudes, &[Some(1.0); 9], "K").unwrap();
+        let GridValues::Regular(grid) = values else {
+            panic!("expected regular grid")
+        };
+        assert_eq!((grid.nx, grid.ny), (3, 3));
+        assert!((grid.dlat - 0.1).abs() < 0.0001);
+        assert!((grid.dlon - 0.1).abs() < 0.0001);
+        assert_eq!(grid.values, vec![1.0; 9]);
+    }
+
+    #[test]
+    fn rejects_nonuniform_grid_and_empty_mapping_has_zero_stats() {
+        assert!(
+            GridValues::from_region_axes(&[1.0, 0.0], &[0.0, 1.0, 3.0], &[Some(1.0); 6], "K")
+                .is_err()
+        );
+        let (values, stats) = GridValues::from_region_axes(&[], &[0.0], &[], "K").unwrap();
+        assert!(values.as_slice().is_empty());
+        assert_eq!((stats.valid_count, stats.min, stats.max), (0, 0.0, 0.0));
+    }
+}
+
 pub fn compute_stats(values: &[f32], unit: &str) -> FieldStats {
     let mut valid_count = 0u64;
     let mut min = f32::INFINITY;
@@ -146,6 +296,18 @@ impl FieldCache {
     /// Look up without changing recency.
     pub fn peek(&self, field_id: &str) -> Option<&CachedField> {
         self.entries.iter().find(|entry| entry.field_id == field_id)
+    }
+
+    pub fn remove(&mut self, field_id: &str) -> bool {
+        let Some(index) = self
+            .entries
+            .iter()
+            .position(|entry| entry.field_id == field_id)
+        else {
+            return false;
+        };
+        self.entries.remove(index);
+        true
     }
 
     pub fn clear(&mut self) {

@@ -1,7 +1,7 @@
 //! UI-free map viewport math (`FR-001`, `FR-002`, `FR-009`): pan, anchored zoom, visible tile
 //! cover and the worker bbox. Re-exported as `map_host::Viewport`.
 
-use std::{cell::Cell, collections::HashMap, hash::Hash};
+use std::{cell::Cell, collections::HashMap, hash::Hash, time::Instant};
 
 use omo_project::{
     map::{MapViewState, MapViewport, PALETTES},
@@ -380,6 +380,20 @@ pub struct TileLruCache<K, V> {
     entries: HashMap<K, (V, Cell<u64>)>,
 }
 
+/// Whether every visible forecast tile is ready for the staged field revision.
+pub fn forecast_frame_ready<K>(
+    visible: impl IntoIterator<Item = K>,
+    mut cached: impl FnMut(&K) -> bool,
+) -> bool {
+    visible.into_iter().all(|key| cached(&key))
+}
+
+pub fn monotonic_presentation_time(now: Instant, previous: Option<Instant>) -> Instant {
+    previous.map_or(now, |previous| {
+        now.max(previous + std::time::Duration::from_nanos(1))
+    })
+}
+
 impl<K: Eq + Hash + Clone, V: PartialEq> PartialEq for TileLruCache<K, V> {
     fn eq(&self, other: &Self) -> bool {
         self.entries.len() == other.entries.len()
@@ -505,4 +519,27 @@ pub fn compose_state(
     state.color_scale.locked_min = range.map(|r| r.0);
     state.color_scale.locked_max = range.map(|r| r.1);
     state.clone().canonical().unwrap_or(state)
+}
+
+#[cfg(test)]
+mod playback_tests {
+    use super::{forecast_frame_ready, monotonic_presentation_time};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn staged_forecast_frame_waits_for_every_visible_tile() {
+        let visible = [1, 2, 3];
+        assert!(!forecast_frame_ready(visible, |tile| *tile != 3));
+        assert!(forecast_frame_ready(visible, |_| true));
+        assert!(forecast_frame_ready(std::iter::empty::<u8>(), |_| false));
+    }
+
+    #[test]
+    fn presentation_time_is_monotonic_when_clock_samples_repeat_or_regress() {
+        let first = Instant::now();
+        let second = monotonic_presentation_time(first, None);
+        let third = monotonic_presentation_time(first, Some(second));
+        assert_eq!(second, first);
+        assert_eq!(third, second + Duration::from_nanos(1));
+    }
 }

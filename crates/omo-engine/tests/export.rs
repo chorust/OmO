@@ -11,6 +11,36 @@ use omo_engine::{
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use tempfile::tempdir;
+fn zarr_snapshot() -> serde_json::Value {
+    let valid_times = vec!["2026-01-01T10:00:00Z".to_owned()];
+    let terms_segments =
+        omo_protocol::attribution::zarr_terms_segments(&valid_times, "2026-01-01T12:00:00Z")
+            .unwrap();
+    json!({
+        "provider": "WeatherNext 3 by Google DeepMind",
+        "dataset": "WeatherNext 3",
+        "group": "res_0p1",
+        "attribution": "WeatherNext 3 by Google DeepMind",
+        "terms": "WeatherNext terms",
+        "evaluated_at_utc": "2026-01-01T12:00:00Z",
+        "requested_run": "latest_complete",
+        "reference_time_utc": "2026-01-01T00:00:00Z",
+        "window": {"start_h": 1, "end_h": 24},
+        "valid_times_utc": valid_times,
+        "metrics": [{
+            "group": "res_0p1",
+            "array_name": "t2m_mean",
+            "variable": "t2m",
+            "statistic": "mean"
+        }],
+        "manifest_id": "a".repeat(64),
+        "objects": [{"bucket": "weather", "key": "manifest.json", "generation": "1", "size": 10}],
+        "checked_at_utc": "2026-01-01T12:00:00Z",
+        "sampling": {"method": "bilinear"},
+        "transformations": ["regional sampling"],
+        "terms_segments": terms_segments,
+    })
+}
 
 fn staged(
     dir: &std::path::Path,
@@ -102,6 +132,7 @@ fn sql_export_commits_csv_and_parquet_with_hash_and_bootstrap_provenance() {
             target.file_name().unwrap().to_str().unwrap()
         );
         assert_eq!(sidecar["data"]["rows"], 1);
+        assert!(sidecar.get("zarr").is_none());
         assert!(
             sidecar["attribution"]
                 .as_str()
@@ -116,6 +147,49 @@ fn sql_export_commits_csv_and_parquet_with_hash_and_bootstrap_provenance() {
     }
 }
 
+#[test]
+fn sql_csv_and_parquet_sidecars_preserve_trusted_zarr_attribution() {
+    let dir = tempdir().unwrap();
+    let conn = new_unbootstrapped_conn().unwrap();
+    let snapshot = zarr_snapshot();
+    for (format, extension) in [("csv", "csv"), ("parquet", "parquet")] {
+        let target = dir.path().join(format!("zarr.{extension}"));
+        export_sql_with_rows(
+            &conn,
+            "SELECT 1 AS value",
+            &target,
+            format,
+            json!({"zarr": snapshot}),
+            false,
+            Some(1),
+        )
+        .unwrap();
+        let sidecar: serde_json::Value =
+            serde_json::from_slice(&fs::read(sidecar_path(&target)).unwrap()).unwrap();
+        assert_eq!(sidecar["zarr"]["manifest_id"], "a".repeat(64));
+        assert_eq!(sidecar["zarr"]["terms_segments"][0]["kind"], "historical");
+        assert_eq!(sidecar["data"]["format"], format.to_ascii_uppercase());
+    }
+}
+
+#[test]
+fn sql_export_rejects_incomplete_zarr_attribution_before_commit() {
+    let dir = tempdir().unwrap();
+    let target = dir.path().join("invalid.csv");
+    let conn = new_unbootstrapped_conn().unwrap();
+    let result = export_sql_with_rows(
+        &conn,
+        "SELECT 1 AS value",
+        &target,
+        "csv",
+        json!({"zarr": {"provider": "missing required fields"}}),
+        false,
+        Some(1),
+    );
+    assert!(matches!(result, Err(ExportError::Query(_))));
+    assert!(!target.exists());
+    assert!(!sidecar_path(&target).exists());
+}
 #[test]
 fn export_rejects_remote_sql_without_remote_capability() {
     let dir = tempdir().unwrap();

@@ -299,7 +299,9 @@ pub fn candidate_init_times(
             .parse::<u32>()
             .map_err(|_| RunError::Invalid(format!("invalid cycle key `{cycle}`")))?;
         if hour >= 24 {
-            return Err(RunError::Invalid(format!("cycle hour out of range: {hour}")));
+            return Err(RunError::Invalid(format!(
+                "cycle hour out of range: {hour}"
+            )));
         }
         cycle_hours.push((hour, cycle.clone(), horizon));
     }
@@ -485,48 +487,47 @@ pub fn resolve_icechunk_run(
         })
     };
 
-    let probe_complete_candidate =
-        |reference_time_utc: &str,
-         cycle: String,
-         horizon_h: u32,
-         require_horizon: bool|
-         -> Result<ForecastRun, RunError> {
-            let lead = if require_horizon {
-                horizon_h.max(layout.first_lead_h)
-            } else {
-                layout.first_lead_h
-            };
-            let probed = probe_init_time(conn, entry, layout, reference_time_utc, lead, None, None)?;
-            let first_observed = if lead != layout.first_lead_h {
-                let first = probe_init_time(
-                    conn,
-                    entry,
-                    layout,
-                    reference_time_utc,
-                    layout.first_lead_h,
-                    Some(&probed.snapshot_id),
-                    Some(&probed.repo_uri),
-                )?;
-                first.valid_time_utc
-            } else {
-                probed.valid_time_utc.clone()
-            };
-            let valid_times = synthetic_icechunk_valid_times(
+    let probe_complete_candidate = |reference_time_utc: &str,
+                                    cycle: String,
+                                    horizon_h: u32,
+                                    require_horizon: bool|
+     -> Result<ForecastRun, RunError> {
+        let lead = if require_horizon {
+            horizon_h.max(layout.first_lead_h)
+        } else {
+            layout.first_lead_h
+        };
+        let probed = probe_init_time(conn, entry, layout, reference_time_utc, lead, None, None)?;
+        let first_observed = if lead != layout.first_lead_h {
+            let first = probe_init_time(
+                conn,
+                entry,
+                layout,
                 reference_time_utc,
                 layout.first_lead_h,
-                horizon_h,
-                &layout.lead_steps,
-                Some(&first_observed),
-            );
-            Ok(ForecastRun {
-                reference_time_utc: reference_time_utc.to_owned(),
-                cycle,
-                horizon_h,
-                valid_times,
-                object_url: probed.repo_uri,
-                meta_etag: Some(probed.snapshot_id),
-            })
+                Some(&probed.snapshot_id),
+                Some(&probed.repo_uri),
+            )?;
+            first.valid_time_utc
+        } else {
+            probed.valid_time_utc.clone()
         };
+        let valid_times = synthetic_icechunk_valid_times(
+            reference_time_utc,
+            layout.first_lead_h,
+            horizon_h,
+            &layout.lead_steps,
+            Some(&first_observed),
+        );
+        Ok(ForecastRun {
+            reference_time_utc: reference_time_utc.to_owned(),
+            cycle,
+            horizon_h,
+            valid_times,
+            object_url: probed.repo_uri,
+            meta_etag: Some(probed.snapshot_id),
+        })
+    };
 
     match run {
         RunRef::Explicit(reference_time_utc) => resolve_explicit(&reference_time_utc),
@@ -540,7 +541,8 @@ pub fn resolve_icechunk_run(
                 .unwrap_or(0);
             let candidates = candidate_init_times(entry, now_unix, MAX_CANDIDATE_CYCLES)?;
             for (reference_time_utc, cycle, horizon_h) in &candidates {
-                match probe_complete_candidate(reference_time_utc, cycle.clone(), *horizon_h, true) {
+                match probe_complete_candidate(reference_time_utc, cycle.clone(), *horizon_h, true)
+                {
                     Ok(resolved) => return Ok(resolved),
                     Err(RunError::RunIncomplete { .. }) => continue,
                     Err(error) => return Err(error),
@@ -564,10 +566,10 @@ pub fn resolve_icechunk_run(
 
 pub fn check_icechunk_readiness(conn: &BootstrappedConn, entry: &CatalogEntry) -> Readiness {
     if !conn.capabilities().icechunk {
-        let detail = conn
-            .require_icechunk()
-            .err()
-            .map_or_else(|| "duckice capability is unavailable".into(), |e| e.to_string());
+        let detail = conn.require_icechunk().err().map_or_else(
+            || "duckice capability is unavailable".into(),
+            |e| e.to_string(),
+        );
         return Readiness::NotReady {
             reason: NotReadyReason::RemoteUnavailable,
             detail,
@@ -888,10 +890,11 @@ pub fn run_station_series(
     max_distance_m: f64,
     cancel: Option<&SeriesCancel>,
 ) -> Result<IcechunkSeriesOutput, SeriesError> {
-    conn.require_icechunk().map_err(|error| SeriesError::DuckDb {
-        stage: "icechunk_capability",
-        reason: error.to_string(),
-    })?;
+    conn.require_icechunk()
+        .map_err(|error| SeriesError::DuckDb {
+            stage: "icechunk_capability",
+            reason: error.to_string(),
+        })?;
     let layout = require_icechunk_layout(entry)
         .map_err(|error| SeriesError::InvalidInput(error.to_string()))?;
     if parse_utc_rfc3339(reference_time_utc).is_none() {
@@ -1109,37 +1112,42 @@ impl IcechunkZarrSlice {
         let selector_collection = optional_nonempty_str(obj, "collection_id")?;
 
         let store_trimmed = store_url.trim();
-        let (repo_uri, final_catalog_url, final_collection_id) =
-            if store_trimmed.starts_with("https://") {
-                validate_anonymous_https_url(store_trimmed, "ZarrChunk store_url")
+        let (repo_uri, final_catalog_url, final_collection_id) = if store_trimmed
+            .starts_with("https://")
+        {
+            validate_anonymous_https_url(store_trimmed, "ZarrChunk store_url")
+                .map_err(IcechunkError::Invalid)?;
+            if let Some(ref cat) = catalog_url {
+                validate_anonymous_https_url(cat, "selector.catalog_url")
                     .map_err(IcechunkError::Invalid)?;
-                if let Some(ref cat) = catalog_url {
-                    validate_anonymous_https_url(cat, "selector.catalog_url")
-                        .map_err(IcechunkError::Invalid)?;
-                }
-                (Some(store_trimmed.to_owned()), catalog_url, selector_collection)
-            } else if let Some(cat) = catalog_url {
-                validate_anonymous_https_url(&cat, "selector.catalog_url")
-                    .map_err(IcechunkError::Invalid)?;
-                let col = selector_collection.unwrap_or_else(|| store_trimmed.to_owned());
-                if col.is_empty()
-                    || col.contains("://")
-                    || col
-                        .bytes()
-                        .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
-                {
-                    return Err(IcechunkError::Invalid(
+            }
+            (
+                Some(store_trimmed.to_owned()),
+                catalog_url,
+                selector_collection,
+            )
+        } else if let Some(cat) = catalog_url {
+            validate_anonymous_https_url(&cat, "selector.catalog_url")
+                .map_err(IcechunkError::Invalid)?;
+            let col = selector_collection.unwrap_or_else(|| store_trimmed.to_owned());
+            if col.is_empty()
+                || col.contains("://")
+                || col
+                    .bytes()
+                    .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+            {
+                return Err(IcechunkError::Invalid(
                         "STAC collection_id must be a non-empty identifier without scheme or whitespace"
                             .into(),
                     ));
-                }
-                (None, Some(cat), Some(col))
-            } else {
-                return Err(IcechunkError::Invalid(
+            }
+            (None, Some(cat), Some(col))
+        } else {
+            return Err(IcechunkError::Invalid(
                     "ZarrChunk store_url must be an anonymous https:// Icechunk repository URI or a STAC collection_id with selector.catalog_url"
                         .into(),
                 ));
-            };
+        };
 
         let available_statistics = statistic.iter().cloned().collect();
         Ok(Self {
@@ -1288,10 +1296,11 @@ pub fn fetch_bbox_slice(
     pinned_snapshot_id: Option<&str>,
     cancel: Option<&SeriesCancel>,
 ) -> Result<IcechunkBboxOutput, FetchError> {
-    conn.require_icechunk().map_err(|error| FetchError::DuckDb {
-        stage: "icechunk_bbox_capability",
-        reason: error.to_string(),
-    })?;
+    conn.require_icechunk()
+        .map_err(|error| FetchError::DuckDb {
+            stage: "icechunk_bbox_capability",
+            reason: error.to_string(),
+        })?;
     if bbox.lon_spans.is_empty() {
         return Err(FetchError::InvalidInput(
             "Icechunk bbox must contain at least one longitude span".into(),

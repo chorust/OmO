@@ -80,6 +80,7 @@ pub enum SourceLayout {
     DataSpatial,
     DataRun,
     Icechunk,
+    ZarrStatistics,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -102,7 +103,10 @@ impl MapRunSelector {
         if text == "latest_complete" {
             return Ok(Self::LatestComplete);
         }
-        if !text.ends_with('Z') || parse_utc_rfc3339(text).is_none() {
+        if !text.ends_with('Z')
+            || parse_utc_rfc3339(text)
+                .is_none_or(|seconds| crate::utc::format_utc_rfc3339(seconds) != text)
+        {
             return Err(format!(
                 "run selector must be `latest_complete` or an RFC 3339 UTC timestamp ending in Z, got `{text}`"
             ));
@@ -115,6 +119,11 @@ impl MapRunSelector {
             Self::LatestComplete => "latest_complete",
             Self::Explicit(utc) => utc.as_str(),
         }
+    }
+
+    /// A run reference is opaque, so it can only be paired with an explicit run selector.
+    pub fn is_explicit(&self) -> bool {
+        matches!(self, Self::Explicit(_))
     }
 }
 
@@ -142,6 +151,125 @@ pub struct LoadFieldRequest {
     pub bbox: MapBbox,
     #[serde(default)]
     pub force_data_run: bool,
+    /// Native Zarr selection. Absence preserves the existing Icechunk and raster routes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zarr: Option<ZarrMapRequest>,
+}
+
+/// Native Zarr identity required to load one regional frame.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ZarrMapRequest {
+    /// Selected metric's original array name; it must occur in `metrics`.
+    pub active_array: String,
+    pub metrics: Vec<crate::zarr::ZarrMetric>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_ref: Option<crate::zarr::RunRef>,
+    pub window: crate::zarr::ZarrLeadWindow,
+}
+impl ZarrMapRequest {
+    /// Validate the selected metric and closed lead window against its immutable run cap.
+    pub fn validate(
+        &self,
+        group: crate::zarr::ZarrGroup,
+        max_lead_hours: u32,
+    ) -> Result<(), String> {
+        if !self
+            .metrics
+            .iter()
+            .any(|metric| metric.array_name == self.active_array && metric.group == group)
+        {
+            return Err("active_array must identify a selected metric in the map group".into());
+        }
+        crate::zarr::ZarrSelection::validate_fields(
+            group,
+            &self.metrics,
+            self.window,
+            max_lead_hours,
+        )
+        .map_err(|error| error.to_string())
+    }
+}
+
+/// Identity of the concrete regional read returned by a native Zarr map load.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ZarrMapIdentity {
+    pub active_array: String,
+    pub run_ref: crate::zarr::RunRef,
+    /// Derived by the worker from the immutable run and normalized region/frame request.
+    pub selection_id: crate::zarr::SelectionId,
+    /// Version of the coordinate/region metadata used to normalize the requested bbox.
+    pub region_version: String,
+}
+
+impl LoadFieldRequest {
+    /// Validate Zarr-specific selectors while leaving legacy Icechunk requests unchanged.
+    pub fn validate_zarr(
+        &self,
+        group: crate::zarr::ZarrGroup,
+        max_lead_hours: u32,
+    ) -> Result<(), String> {
+        let Some(zarr) = &self.zarr else {
+            return Ok(());
+        };
+        if zarr.run_ref.is_some() && !self.run.is_explicit() {
+            return Err("run selector conflicts with run_ref".into());
+        }
+        zarr.validate(group, max_lead_hours)?;
+        if !self.bbox.is_valid() {
+            return Err("invalid map bbox".into());
+        }
+        if self.force_data_run {
+            return Err("force_data_run is not supported for native Zarr".into());
+        }
+        if let Some(valid_time) = &self.valid_time_utc {
+            let valid = valid_time.ends_with('Z')
+                && crate::utc::parse_utc_rfc3339(valid_time)
+                    .is_some_and(|seconds| crate::utc::format_utc_rfc3339(seconds) == *valid_time);
+            if !valid {
+                return Err("valid_time_utc must be canonical UTC".into());
+            }
+            if let MapRunSelector::Explicit(reference) = &self.run {
+                let reference_seconds = crate::utc::parse_utc_rfc3339(reference)
+                    .ok_or_else(|| "invalid run reference time".to_owned())?;
+                let valid_seconds = crate::utc::parse_utc_rfc3339(valid_time).unwrap();
+                let lead_seconds = valid_seconds - reference_seconds;
+                if lead_seconds < i64::from(zarr.window.start_h) * 3600
+                    || lead_seconds > i64::from(zarr.window.end_h) * 3600
+                    || lead_seconds % 3600 != 0
+                {
+                    return Err("valid_time_utc is outside the selected Zarr window".into());
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl MapBbox {
+    /// Accept one longitude span or two ordered spans crossing the antimeridian.
+    pub fn is_valid(&self) -> bool {
+        if !self.lat_min.is_finite()
+            || !self.lat_max.is_finite()
+            || self.lat_min < -90.0
+            || self.lat_max > 90.0
+            || self.lat_min >= self.lat_max
+            || !(1..=2).contains(&self.lon_spans.len())
+        {
+            return false;
+        }
+        if self.lon_spans.iter().any(|[min, max]| {
+            !min.is_finite() || !max.is_finite() || *min < -180.0 || *max > 180.0 || min >= max
+        }) {
+            return false;
+        }
+        match self.lon_spans.as_slice() {
+            [_] => true,
+            [[west_min, west_max], [east_min, east_max]] => {
+                *west_min >= 0.0 && *west_max == 180.0 && *east_min == -180.0 && *east_max <= 0.0
+            }
+            _ => false,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -160,6 +288,9 @@ pub struct LoadFieldResult {
     pub scan_metrics: serde_json::Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub readout_path: Option<String>,
+    /// Present only for native Zarr loads; absent retains legacy result semantics.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zarr: Option<ZarrMapIdentity>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -396,6 +527,12 @@ pub struct InspectResult {
     pub latitude: f64,
     pub longitude: f64,
     pub sample: ForecastSampleState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_layout: Option<SourceLayout>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_object: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub object_version: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -574,5 +711,73 @@ impl MapExportRequest {
             return Err("a visible forecast layer needs its forecast and color scale".into());
         }
         Ok(())
+    }
+}
+#[cfg(test)]
+mod zarr_source_layout_tests {
+    use super::SourceLayout;
+
+    #[test]
+    fn source_layout_keeps_existing_wire_values_and_adds_zarr_statistics() {
+        assert_eq!(
+            serde_json::to_string(&SourceLayout::DataSpatial).unwrap(),
+            "\"data_spatial\""
+        );
+        assert_eq!(
+            serde_json::to_string(&SourceLayout::DataRun).unwrap(),
+            "\"data_run\""
+        );
+        assert_eq!(
+            serde_json::to_string(&SourceLayout::Icechunk).unwrap(),
+            "\"icechunk\""
+        );
+        assert_eq!(
+            serde_json::to_string(&SourceLayout::ZarrStatistics).unwrap(),
+            "\"zarr_statistics\""
+        );
+    }
+
+    #[test]
+    fn inspect_result_reads_legacy_payloads_without_source_metadata() {
+        let result: super::InspectResult = serde_json::from_value(serde_json::json!({
+            "latitude": 10.0,
+            "longitude": 20.0,
+            "sample": {"state": "not_loaded"}
+        }))
+        .unwrap();
+        assert_eq!(result.source_layout, None);
+        assert_eq!(result.source_object, None);
+        assert_eq!(result.object_version, None);
+    }
+
+    #[test]
+    fn zarr_map_selection_rejects_unselected_metric_and_invalid_window() {
+        use super::ZarrMapRequest;
+        use crate::zarr::{ZarrGroup, ZarrLeadWindow, ZarrMetric, ZarrStatistic};
+
+        let metric = ZarrMetric {
+            group: ZarrGroup::Res0p1,
+            array_name: "temperature_2m_mean".into(),
+            variable: "temperature_2m".into(),
+            statistic: ZarrStatistic::Mean,
+        };
+        let request = ZarrMapRequest {
+            active_array: metric.array_name.clone(),
+            metrics: vec![metric],
+            run_ref: None,
+            window: ZarrLeadWindow {
+                start_h: 1,
+                end_h: 24,
+            },
+        };
+        assert!(request.validate(ZarrGroup::Res0p1, 24).is_ok());
+
+        let mut invalid = request.clone();
+        invalid.active_array = "not_selected".into();
+        assert!(invalid.validate(ZarrGroup::Res0p1, 24).is_err());
+
+        let mut invalid = request;
+        invalid.window.end_h = 25;
+        assert!(invalid.validate(ZarrGroup::Res0p1, 24).is_err());
     }
 }

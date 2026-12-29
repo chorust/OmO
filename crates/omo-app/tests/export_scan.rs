@@ -1,4 +1,4 @@
-use std::{fs, io};
+use std::{fs, io, path::Path, process::Command};
 
 use omo_app::host::export_scan::{ExportVerdict, is_saved, scan_export_dir};
 use omo_engine::export::{
@@ -69,6 +69,17 @@ fn recovery_ignores_unowned_lookalike_paths() {
     assert!(scan_export_dir(dir.path()).unwrap().is_empty());
     assert!(staging.exists());
     assert!(old.exists());
+}
+
+#[test]
+fn export_counts_as_saved_only_after_data_and_matching_sidecar_commit() {
+    let dir = tempdir().unwrap();
+    let target = dir.path().join("report.csv");
+    let staging = make_staging(dir.path(), "success", b"a,b\n1,2\n");
+    assert!(!is_saved(&target).unwrap());
+    commit_staged(&target, &staging, false, |_| Ok(())).unwrap();
+    assert!(is_saved(&target).unwrap());
+    assert!(scan_export_dir(dir.path()).unwrap().is_empty());
 }
 
 fn make_staging(dir: &std::path::Path, suffix: &str, bytes: &[u8]) -> std::path::PathBuf {
@@ -212,4 +223,109 @@ fn map_png_with_sidecar_v3_is_saved_and_kill_steps_classify_like_m0() {
             expected == ExportVerdict::Finished
         );
     }
+}
+#[test]
+fn fresh_recovery_process_checks_verdict_and_sidecar_digest() {
+    let finished_dir = tempdir().unwrap();
+    let finished_target = finished_dir.path().join("report.csv");
+    let finished_data = b"station_id,valid_time,value\nA1,2026-11-23T06:00:00Z,12.5\n";
+    fs::write(&finished_target, finished_data).unwrap();
+    let finished_hash = format!("{:x}", Sha256::digest(finished_data));
+    fs::write(
+        sidecar_path(&finished_target),
+        serde_json::to_vec(&json!({"schema": SIDECAR_SCHEMA, "data": {"sha256": finished_hash}}))
+            .unwrap(),
+    )
+    .unwrap();
+    let staging = finished_dir.path().join(".report.csv.omo-tmp-finished");
+    fs::create_dir(&staging).unwrap();
+    fs::write(staging.join(".omo-owner"), STAGING_OWNER_MARKER).unwrap();
+    let old = finished_dir.path().join(".report.csv.omo-old");
+    fs::write(&old, r#"{"schema":"omo-export-sidecar/1"}"#).unwrap();
+
+    let invoke_recovery = |directory: &Path, expected: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_omo-harness"))
+            .arg("export-recover")
+            .arg("--directory")
+            .arg(directory)
+            .arg("--target")
+            .arg("report.csv")
+            .arg("--expect")
+            .arg(expected)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_ne!(
+            report["process_id"].as_u64().unwrap(),
+            u64::from(std::process::id())
+        );
+        report
+    };
+
+    let finished_report = invoke_recovery(finished_dir.path(), "finished");
+    assert_eq!(finished_report["recovery"], "finished");
+    assert_eq!(finished_report["saved"], true);
+    assert_eq!(finished_report["sidecar_digest_matches"], true);
+    assert!(!staging.exists());
+    assert!(!old.exists());
+
+    let incomplete_dir = tempdir().unwrap();
+    let incomplete_target = incomplete_dir.path().join("report.csv");
+    let incomplete_data = b"uncommitted data";
+    fs::write(&incomplete_target, incomplete_data).unwrap();
+    fs::write(
+        sidecar_path(&incomplete_target),
+        r#"{"schema":"future","data":{"sha256":"not-the-file-digest"}}"#,
+    )
+    .unwrap();
+    let incomplete_staging = incomplete_dir.path().join(".report.csv.omo-tmp-incomplete");
+    fs::create_dir(&incomplete_staging).unwrap();
+    fs::write(incomplete_staging.join(".omo-owner"), STAGING_OWNER_MARKER).unwrap();
+
+    let incomplete_report = invoke_recovery(incomplete_dir.path(), "incomplete");
+    assert_eq!(incomplete_report["recovery"], "incomplete");
+    assert_eq!(incomplete_report["saved"], false);
+    assert_eq!(incomplete_report["sidecar_digest_matches"], false);
+    assert!(incomplete_staging.exists());
+}
+#[test]
+fn native_export_kill_requires_a_verified_existing_delivery() {
+    let scratch = tempdir().unwrap();
+    let output_dir = scratch.path().join("output");
+    fs::create_dir(&output_dir).unwrap();
+    fs::write(output_dir.join("report.csv"), b"unverified prior export").unwrap();
+    let config = scratch.path().join("worker-config.json");
+    fs::write(&config, b"{}").unwrap();
+    let live_input = scratch.path().join("live-input.json");
+    fs::write(&live_input, br#"{"discover":{}}"#).unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_omo-harness"))
+        .args([
+            "export-kill",
+            "--at",
+            "step1",
+            "--source",
+            "zarr-csv",
+            "--directory",
+        ])
+        .arg(&output_dir)
+        .arg("--worker")
+        .arg(scratch.path().join("missing-worker"))
+        .arg("--config")
+        .arg(config)
+        .arg("--live-input")
+        .arg(live_input)
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("T057 refuses to overwrite an existing unverified csv export")
+    );
 }

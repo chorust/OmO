@@ -4,7 +4,7 @@
 use std::{collections::HashMap, fs, path::PathBuf, sync::Arc};
 
 use omo_engine::{
-    export::{ExportError, export_map_png},
+    export::{ExportError, export_map_png, export_map_png_with_zarr},
     grid::reduced_gaussian::O1280,
     map::{
         CachedField, GridValues,
@@ -562,6 +562,83 @@ fn export_publishes_png_and_sidecar_atomically_and_the_hash_verifies() {
     assert_eq!(leftovers.len(), 2, "{leftovers:?}");
 }
 
+#[test]
+fn png_export_commits_trusted_zarr_attribution_and_propagates_commit_errors() {
+    let dir = tempdir().unwrap();
+    let target = dir.path().join("zarr.png");
+    let valid_times = vec!["2026-01-01T10:00:00Z".to_owned()];
+    let terms_segments =
+        omo_protocol::attribution::zarr_terms_segments(&valid_times, "2026-01-01T12:00:00Z")
+            .unwrap();
+    let zarr = json!({
+        "provider": "WeatherNext 3 by Google DeepMind",
+        "dataset": "WeatherNext 3",
+        "group": "res_0p1",
+        "attribution": "WeatherNext 3 by Google DeepMind",
+        "terms": "WeatherNext terms",
+        "evaluated_at_utc": "2026-01-01T12:00:00Z",
+        "requested_run": "latest_complete",
+        "reference_time_utc": "2026-01-01T00:00:00Z",
+        "window": {"start_h": 1, "end_h": 24},
+        "valid_times_utc": valid_times,
+        "metrics": [{
+            "group": "res_0p1",
+            "array_name": "t2m_mean",
+            "variable": "t2m",
+            "statistic": "mean"
+        }],
+        "manifest_id": "a".repeat(64),
+        "objects": [{"bucket": "weather", "key": "manifest.json", "generation": "1", "size": 10}],
+        "checked_at_utc": "2026-01-01T12:00:00Z",
+        "sampling": {"method": "bilinear"},
+        "transformations": ["regional sampling"],
+        "terms_segments": terms_segments,
+    });
+    export_map_png_with_zarr(
+        &target,
+        b"png bytes",
+        Some(zarr),
+        |_| json!({"schema": omo_protocol::export::SIDECAR_SCHEMA_V4}),
+        false,
+        |_| {},
+        |_| Ok(()),
+    )
+    .unwrap();
+    let sidecar: Value = serde_json::from_slice(&fs::read(sidecar_path(&target)).unwrap()).unwrap();
+    assert_eq!(sidecar["zarr"]["manifest_id"], "a".repeat(64));
+    assert_eq!(sidecar["zarr"]["terms_segments"][0]["kind"], "historical");
+
+    let failed_target = dir.path().join("failed.png");
+    let result = export_map_png_with_zarr(
+        &failed_target,
+        b"png bytes",
+        None,
+        |_| json!({"schema": omo_protocol::export::SIDECAR_SCHEMA_V4}),
+        false,
+        |_| {},
+        |_| Err(std::io::Error::other("commit failed")),
+    );
+    assert!(result.is_err());
+    assert!(!failed_target.exists());
+    assert!(!sidecar_path(&failed_target).exists());
+}
+#[test]
+fn png_export_rejects_incomplete_zarr_attribution_before_staging() {
+    let dir = tempdir().unwrap();
+    let target = dir.path().join("invalid.png");
+    let result = export_map_png_with_zarr(
+        &target,
+        b"png bytes",
+        Some(json!({"provider": "missing required metadata"})),
+        |_| json!({"schema": omo_protocol::export::SIDECAR_SCHEMA_V4}),
+        false,
+        |_| {},
+        |_| Ok(()),
+    );
+    assert!(matches!(result, Err(ExportError::Query(_))));
+    assert!(!target.exists());
+    assert!(!sidecar_path(&target).exists());
+}
 #[test]
 fn overwriting_needs_confirmation_and_keeps_the_old_pair_when_refused() {
     let dir = tempdir().unwrap();

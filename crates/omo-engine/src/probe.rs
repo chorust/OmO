@@ -209,7 +209,9 @@ pub(crate) fn verify_required_functions_for(
 /// across `read_icechunk` (4D point + 5D batch points with `statistic`),
 /// `icechunk_catalog`, and `icechunk_variables`. Exercises both C++ bind and Rust FFI
 /// argument validation with zero outbound network requests.
-pub(crate) fn duckice_golden_bind_hash(conn: &Connection) -> Result<(String, usize), BootstrapError> {
+pub(crate) fn duckice_golden_bind_hash(
+    conn: &Connection,
+) -> Result<(String, usize), BootstrapError> {
     let probes = [
         "DESCRIBE SELECT * FROM read_icechunk('https://example.invalid/golden.icechunk', variable := 'temperature_2m', init_time := TIMESTAMPTZ '2025-01-01 00:00:00+00', lead_hours := 0, latitude := 0.0, longitude := 0.0)",
         "DESCRIBE SELECT * FROM read_icechunk('https://example.invalid/golden.icechunk', variable := 'wind_speed_100m', statistic := 'mean', init_time := TIMESTAMPTZ '2025-01-01 00:00:00+00', lead_hours := 1, points := [struct_pack(id := 's1', latitude := 0.0, longitude := 0.0)], match := 'nearest')",

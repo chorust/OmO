@@ -838,6 +838,18 @@ pub fn build_sidecar_with_compute_graph(
     )
 }
 
+/// Attach trusted native Zarr attribution to a composite V4 sidecar. The public map request is
+/// user supplied and is deliberately not the source for this metadata.
+pub(crate) fn build_sidecar_with_zarr(
+    mut sidecar: Value,
+    zarr: Option<omo_protocol::export::ExportZarrAttribution>,
+) -> Value {
+    if let Some(zarr) = zarr {
+        sidecar["zarr"] = json!(zarr);
+    }
+    sidecar
+}
+
 /// V4 sidecar builder recording explicit per-source digests and decode statistics.
 #[allow(clippy::too_many_arguments)]
 pub fn build_sidecar_with_sources(

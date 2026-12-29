@@ -46,6 +46,7 @@ struct RegisteredSource {
     revision: u64,
     tile_payloads: HashMap<TileCoord, Vec<u8>>,
     blocks: Vec<NumericBlockRef>,
+    block_generation: Option<u64>,
 }
 
 impl BlockSource for RegisteredSource {
@@ -258,6 +259,7 @@ impl SourceRegistry {
                 revision,
                 tile_payloads: HashMap::new(),
                 blocks: Vec::new(),
+                block_generation: None,
             },
         );
         Ok(descriptor)
@@ -305,7 +307,17 @@ impl SourceRegistry {
                 source_id.to_owned(),
             ));
         }
+        validate_numeric_block(source, &block)?;
+        if source
+            .block_generation
+            .is_some_and(|generation| block.generation < generation)
+        {
+            return Err(SourceRegistryError::InvalidArgument(
+                "block generation is older than the registered source payload".into(),
+            ));
+        }
         source.blocks.clear();
+        source.block_generation = Some(block.generation);
         source.blocks.push(block);
         Ok(())
     }
@@ -319,11 +331,22 @@ impl SourceRegistry {
             .sources
             .get_mut(source_id)
             .ok_or_else(|| SourceRegistryError::NotFound(source_id.to_owned()))?;
-        if block.source_id != source_id {
+        validate_numeric_block(source, &block)?;
+        if source
+            .block_generation
+            .is_some_and(|generation| block.generation < generation)
+        {
             return Err(SourceRegistryError::InvalidArgument(
-                "block source_id does not match registered source".into(),
+                "block generation is older than the registered source payload".into(),
             ));
         }
+        if source
+            .block_generation
+            .is_some_and(|generation| block.generation > generation)
+        {
+            source.blocks.clear();
+        }
+        source.block_generation = Some(block.generation);
         if let Some(existing) = source
             .blocks
             .iter_mut()
@@ -335,6 +358,112 @@ impl SourceRegistry {
         }
         Ok(())
     }
+}
+
+fn validate_numeric_block(
+    source: &RegisteredSource,
+    block: &NumericBlockRef,
+) -> Result<(), SourceRegistryError> {
+    if block.source_id != source.descriptor.source_id {
+        return Err(SourceRegistryError::InvalidArgument(
+            "block source_id does not match registered source".into(),
+        ));
+    }
+    if block.provenance != source.descriptor.provenance {
+        return Err(SourceRegistryError::InvalidArgument(
+            "block provenance does not match registered source".into(),
+        ));
+    }
+    if block.decoder != source.descriptor.decoder {
+        return Err(SourceRegistryError::InvalidArgument(
+            "block decoder does not match registered source".into(),
+        ));
+    }
+    if block.block_id.trim().is_empty()
+        || block.content_sha256.len() != 64
+        || !block
+            .content_sha256
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Err(SourceRegistryError::InvalidArgument(
+            "block identity or content digest is invalid".into(),
+        ));
+    }
+    let valid_format = if block.provenance == ValueProvenance::DisplayOnly
+        || matches!(
+            block.decoder,
+            ValueDecoderSpec::LinearRgb { .. } | ValueDecoderSpec::PaletteLut { .. }
+        ) {
+        block.pixel_format == omo_protocol::data_source::BlockPixelFormat::Rgba8Unorm
+    } else {
+        matches!(
+            block.pixel_format,
+            omo_protocol::data_source::BlockPixelFormat::R32Float
+                | omo_protocol::data_source::BlockPixelFormat::R16Float
+        )
+    };
+    if !valid_format {
+        return Err(SourceRegistryError::InvalidArgument(
+            "numeric block must use a floating-point pixel format".into(),
+        ));
+    }
+    let valid_transport = match &block.transport {
+        omo_protocol::data_source::BlockTransport::ArenaSlice {
+            arena_path,
+            offset,
+            byte_len,
+        } => {
+            !arena_path.trim().is_empty()
+                && *byte_len > 0
+                && offset.checked_add(*byte_len).is_some()
+        }
+        omo_protocol::data_source::BlockTransport::LocalHttp { path, byte_len } => {
+            !path.trim().is_empty() && *byte_len > 0
+        }
+    };
+    if !valid_transport {
+        return Err(SourceRegistryError::InvalidArgument(
+            "numeric block transport range is invalid".into(),
+        ));
+    }
+    let valid = match &block.geometry {
+        omo_protocol::data_source::GridGeometry::O1280Band { row_start, row_end } => {
+            row_start < row_end && *row_end <= 1280
+        }
+        omo_protocol::data_source::GridGeometry::RegularLonLat {
+            bbox,
+            width,
+            height,
+            ..
+        } => {
+            let finite_bounds = bbox.lat_min.is_finite()
+                && bbox.lat_max.is_finite()
+                && bbox.lat_min >= -90.0
+                && bbox.lat_max <= 90.0
+                && bbox.lat_min < bbox.lat_max
+                && !bbox.lon_spans.is_empty()
+                && bbox.lon_spans.iter().all(|span| {
+                    span[0].is_finite()
+                        && span[1].is_finite()
+                        && span[0] >= -180.0
+                        && span[1] <= 180.0
+                        && span[0] < span[1]
+                });
+            finite_bounds && *width > 0 && *height > 0
+        }
+        omo_protocol::data_source::GridGeometry::WebMercatorTile {
+            coord,
+            width,
+            height,
+        } => coord.is_valid() && *width > 0 && *height > 0,
+    };
+    if !valid {
+        return Err(SourceRegistryError::InvalidArgument(
+            "block geometry is outside supported coordinate ranges".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn decoder_for(spec: &DataSourceSpec) -> ValueDecoderSpec {
@@ -373,6 +502,102 @@ mod tests {
             run: MapRunSelector::LatestComplete,
             valid_time_utc: "2026-01-01T00:00:00Z".into(),
         }
+    }
+
+    fn native_zarr() -> DataSourceSpec {
+        DataSourceSpec::ZarrChunk {
+            store_url: omo_protocol::zarr::ZARR_STATISTICS_ROOT.into(),
+            variable: "temperature_2m_mean".into(),
+            selector: serde_json::to_value(omo_protocol::data_source::ZarrStatisticsSelector {
+                kind: "wn3_statistics".into(),
+                group: omo_protocol::zarr::ZarrGroup::Res0p1,
+                reference_time_utc: "2026-01-01T00:00:00Z".into(),
+                lead_h: 1,
+                run_ref: omo_protocol::zarr::RunRef("run-1".into()),
+            })
+            .unwrap(),
+        }
+    }
+
+    fn numeric_block(source_id: &str, generation: u64) -> NumericBlockRef {
+        NumericBlockRef {
+            block_id: format!("block-{generation}"),
+            source_id: source_id.into(),
+            generation,
+            provenance: ValueProvenance::NativeNumeric,
+            geometry: omo_protocol::data_source::GridGeometry::RegularLonLat {
+                bbox: omo_protocol::map::MapBbox {
+                    lat_min: 30.0,
+                    lat_max: 40.0,
+                    lon_spans: vec![[100.0, 110.0]],
+                },
+                width: 2,
+                height: 2,
+                lat_ascending: false,
+            },
+            pixel_format: omo_protocol::data_source::BlockPixelFormat::R32Float,
+            decoder: ValueDecoderSpec::IdentityFloat {
+                dtype: ScalarDtype::F32,
+                scale: 1.0,
+                offset: 0.0,
+                no_data: None,
+            },
+            transport: omo_protocol::data_source::BlockTransport::ArenaSlice {
+                arena_path: "arena".into(),
+                offset: 0,
+                byte_len: 16,
+            },
+            content_sha256: "a".repeat(64),
+            source_object: None,
+            snapshot_id: None,
+        }
+    }
+
+    #[test]
+    fn registers_and_dispatches_native_zarr_numeric_blocks() {
+        let mut registry = SourceRegistry::new();
+        let descriptor = registry.register("zarr", native_zarr()).unwrap();
+        assert_eq!(descriptor.provenance, ValueProvenance::NativeNumeric);
+        registry
+            .store_block("zarr", numeric_block("zarr", 7))
+            .unwrap();
+        let source = registry.get("zarr").unwrap();
+        assert_eq!(source.blocks().len(), 1);
+        assert_eq!(source.blocks()[0].generation, 7);
+    }
+
+    #[test]
+    fn rejects_stale_or_invalid_native_zarr_blocks_and_clears_on_reregister() {
+        let mut registry = SourceRegistry::new();
+        registry.register("zarr", native_zarr()).unwrap();
+        registry
+            .store_block("zarr", numeric_block("zarr", 7))
+            .unwrap();
+        assert!(
+            registry
+                .store_block("zarr", numeric_block("zarr", 6))
+                .is_err()
+        );
+
+        let mut invalid = numeric_block("zarr", 8);
+        invalid.provenance = ValueProvenance::DisplayOnly;
+        assert!(registry.store_block("zarr", invalid).is_err());
+
+        registry.register("zarr", native_zarr()).unwrap();
+        assert!(registry.get("zarr").unwrap().blocks().is_empty());
+    }
+
+    #[test]
+    fn rejects_out_of_range_native_zarr_block_geometry() {
+        let mut registry = SourceRegistry::new();
+        registry.register("zarr", native_zarr()).unwrap();
+        let mut block = numeric_block("zarr", 1);
+        if let omo_protocol::data_source::GridGeometry::RegularLonLat { bbox, .. } =
+            &mut block.geometry
+        {
+            bbox.lat_min = -91.0;
+        }
+        assert!(registry.store_block("zarr", block).is_err());
     }
 
     fn web_tile() -> DataSourceSpec {
