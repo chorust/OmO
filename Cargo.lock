@@ -3091,7 +3091,7 @@ dependencies = [
 
 [[package]]
 name = "omo-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "arrow",
@@ -3118,7 +3118,7 @@ dependencies = [
 
 [[package]]
 name = "omo-engine"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "arrow",
  "arrow-ipc",
@@ -3146,7 +3146,7 @@ dependencies = [
 
 [[package]]
 name = "omo-project"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "csv",
  "omo-protocol",
@@ -3161,7 +3161,7 @@ dependencies = [
 
 [[package]]
 name = "omo-protocol"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3171,7 +3171,7 @@ dependencies = [
 
 [[package]]
 name = "omo-worker"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "duckdb",

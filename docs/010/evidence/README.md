@@ -188,5 +188,6 @@
 | `cargo +1.100.0 test --locked -p omo-app --no-default-features --features in-process-engine --test export_scan --bin omo-harness` | 0 | **22 passed, 0 failed**（`omo-harness` 13 + `export_scan` 9） |
 | `scripts/check-boundaries.sh` & `scripts/check-boundaries.sh --self-test` | 0 / 0 | `dependency boundaries are valid`；26 项越界/锁篡改注入全部检出 |
 | `cargo +1.100.0 build --release --locked --bin omo-app --bin omo-worker --bin omo-archive` | 0 | 零错误零警告构建完成（`omo-app` 29M、`omo-worker` 81M、`omo-archive` 1.8M） |
+| GitHub Actions 4 平台 CI（Run `52544942423`，Commit `b716961`，`2026-12-30`） | 0 | **4/4 全绿**：`linux_amd64`（`163282032715`）、`linux_arm64`（`163282031666`）、`osx_arm64`（`163282029783`）、`macos-15-intel`（`163282089097`）全部 `success`（含 `map-cef`、边界自检、Duckomo 3× 与 M1/M2/004 烟测；详见 [platforms.md](platforms.md)） |
 
-仍待外部环境完成的验收项保持原样披露：4 平台 GitHub Actions CI 实跑（本次推送特性分支触发）、桌面窗口 SC-002/SC-003 冷启动复测、以及 SC-006 真人目标用户试用；范围外 Spec Kit OMP 配置（`.specify/init-options.json`、`.specify/integration.json`、`.specify/integrations/omp.manifest.json`、`.omp/`）未纳入本分支提交。
+仍待外部环境完成的验收项保持原样披露：桌面窗口 SC-002/SC-003 冷启动复测、以及 SC-006 真人目标用户试用；范围外 Spec Kit OMP 配置（`.specify/init-options.json`、`.specify/integration.json`、`.specify/integrations/omp.manifest.json`、`.omp/`）未纳入本分支提交。
