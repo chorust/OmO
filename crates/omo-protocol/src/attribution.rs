@@ -2,6 +2,13 @@
 //! so both show the same text (`contracts/export-sidecar-v3.md`, `contracts/catalog-m2.md`).
 
 use crate::utc::{now_utc_rfc3339, parse_utc_rfc3339, unix_to_civil};
+pub const ZARR_ATTRIBUTION: &str = "WeatherNext 3 by Google DeepMind";
+pub const ZARR_HISTORICAL_TERMS: &str = "CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)";
+pub const ZARR_REALTIME_TERMS: &str = "WeatherNext real-time terms (https://storage.googleapis.com/weathernext-public/terms-of-use.pdf), §§2–5";
+pub const ZARR_REALTIME_DISTRIBUTION_NOTICE: &str =
+    "Experimental real-time forecast for internal use only; external redistribution is restricted and local saving does not authorize redistribution";
+pub const ZARR_REALTIME_MODIFICATION: &str =
+    "Modified: WeatherNext 3 data transformed for local analysis by omobench";
 
 pub const OPEN_METEO: &str =
     "Weather data by Open-Meteo.com (CC BY 4.0, https://open-meteo.com/en/licence)";
@@ -26,6 +33,91 @@ pub fn substitute_run_year(template: &str, reference_time_utc: Option<&str>) -> 
         .or_else(|| run_year_from_utc(&now_utc_rfc3339()))
         .unwrap_or(1970);
     template.replace("<run year>", &year.to_string())
+}
+
+/// Whether one Zarr valid time falls under the historical or real-time terms.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ZarrLicenseKind {
+    Historical,
+    Realtime,
+}
+
+/// A group of valid times with the same applicable Zarr terms.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ZarrTermsSegment {
+    pub kind: ZarrLicenseKind,
+    pub valid_times_utc: Vec<String>,
+    pub terms: String,
+    pub attribution: String,
+    pub modifications: Vec<String>,
+}
+
+/// Classify valid times against the single export evaluation instant.
+///
+/// A time at least one hour old is historical; future times and times less than an hour old are
+/// real-time. Invalid timestamps fail the whole classification rather than silently omitting
+/// coverage from the license record.
+pub fn zarr_terms_segments(
+    valid_times_utc: &[String],
+    evaluated_at_utc: &str,
+) -> Result<Vec<ZarrTermsSegment>, &'static str> {
+    let evaluated_at = parse_utc_rfc3339(evaluated_at_utc).ok_or("invalid evaluation time")?;
+    let mut segments: Vec<ZarrTermsSegment> = Vec::new();
+    for valid_time in valid_times_utc {
+        let valid_at = parse_utc_rfc3339(valid_time).ok_or("invalid valid time")?;
+        let kind = if evaluated_at.saturating_sub(valid_at) >= 3600 {
+            ZarrLicenseKind::Historical
+        } else {
+            ZarrLicenseKind::Realtime
+        };
+        if segments.last().is_none_or(|segment| segment.kind != kind) {
+            let (terms, modifications) = match kind {
+                ZarrLicenseKind::Historical => (ZARR_HISTORICAL_TERMS, Vec::new()),
+                ZarrLicenseKind::Realtime => (
+                    ZARR_REALTIME_TERMS,
+                    vec![ZARR_REALTIME_MODIFICATION.to_owned()],
+                ),
+            };
+            segments.push(ZarrTermsSegment {
+                kind,
+                valid_times_utc: Vec::new(),
+                terms: terms.to_owned(),
+                attribution: ZARR_ATTRIBUTION.to_owned(),
+                modifications,
+            });
+        }
+        segments
+            .last_mut()
+            .expect("segment was just inserted")
+            .valid_times_utc
+            .push(valid_time.clone());
+    }
+    Ok(segments)
+}
+
+/// True when any valid-time segment falls under the real-time WeatherNext terms.
+pub fn zarr_has_realtime(segments: &[ZarrTermsSegment]) -> bool {
+    segments
+        .iter()
+        .any(|segment| segment.kind == ZarrLicenseKind::Realtime)
+}
+
+/// Top-level applicable terms string derived from the classified valid-time segments.
+pub fn zarr_summary_terms(segments: &[ZarrTermsSegment]) -> String {
+    let has_historical = segments
+        .iter()
+        .any(|segment| segment.kind == ZarrLicenseKind::Historical);
+    let has_realtime = zarr_has_realtime(segments);
+    match (has_historical, has_realtime) {
+        (true, false) | (false, false) => ZARR_HISTORICAL_TERMS.to_owned(),
+        (false, true) => {
+            format!("{ZARR_REALTIME_TERMS}. {ZARR_REALTIME_DISTRIBUTION_NOTICE}.")
+        }
+        (true, true) => format!(
+            "Mixed coverage — historical: {ZARR_HISTORICAL_TERMS}; real-time: {ZARR_REALTIME_TERMS}. {ZARR_REALTIME_DISTRIBUTION_NOTICE}."
+        ),
+    }
 }
 
 /// What is on the map, as far as attribution is concerned.
@@ -82,6 +174,54 @@ pub fn attribution_lines(input: &AttributionInput<'_>) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zarr_terms_split_valid_times_at_the_one_hour_boundary_and_group_coverage() {
+        let segments = zarr_terms_segments(
+            &[
+                "2026-01-01T10:59:59Z".to_owned(),
+                "2026-01-01T11:00:00Z".to_owned(),
+                "2026-01-01T11:00:01Z".to_owned(),
+                "2026-01-01T12:00:00Z".to_owned(),
+            ],
+            "2026-01-01T12:00:00Z",
+        )
+        .expect("valid times");
+        assert_eq!(segments.len(), 2);
+        assert_eq!(segments[0].kind, ZarrLicenseKind::Historical);
+        assert_eq!(
+            segments[0].valid_times_utc,
+            ["2026-01-01T10:59:59Z", "2026-01-01T11:00:00Z"]
+        );
+        assert_eq!(segments[0].terms, ZARR_HISTORICAL_TERMS);
+        assert_eq!(segments[1].kind, ZarrLicenseKind::Realtime);
+        assert_eq!(
+            segments[1].valid_times_utc,
+            ["2026-01-01T11:00:01Z", "2026-01-01T12:00:00Z"]
+        );
+        assert_eq!(segments[1].terms, ZARR_REALTIME_TERMS);
+        assert_eq!(segments[1].attribution, ZARR_ATTRIBUTION);
+        assert_eq!(segments[1].modifications, [ZARR_REALTIME_MODIFICATION]);
+        assert!(zarr_has_realtime(&segments));
+        let mixed = zarr_summary_terms(&segments);
+        assert!(mixed.contains(ZARR_HISTORICAL_TERMS));
+        assert!(mixed.contains(ZARR_REALTIME_TERMS));
+        assert!(mixed.contains("redistribution"));
+        assert_eq!(zarr_summary_terms(&segments[..1]), ZARR_HISTORICAL_TERMS);
+        let realtime_only = zarr_summary_terms(&segments[1..]);
+        assert!(!realtime_only.contains(ZARR_HISTORICAL_TERMS));
+        assert!(realtime_only.contains(ZARR_REALTIME_TERMS));
+    }
+
+    #[test]
+    fn zarr_terms_reject_invalid_times_and_allow_empty_coverage() {
+        assert!(zarr_terms_segments(&["not a time".to_owned()], "2026-01-01T12:00:00Z").is_err());
+        assert!(
+            zarr_terms_segments(&[], "2026-01-01T12:00:00Z")
+                .expect("valid evaluation")
+                .is_empty()
+        );
+    }
 
     #[test]
     fn forecast_and_coastlines_substitute_run_year_in_contracted_order() {

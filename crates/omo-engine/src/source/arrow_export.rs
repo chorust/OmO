@@ -41,6 +41,8 @@ pub fn write_source_export_arrow<I>(
 where
     I: IntoIterator<Item = (f64, f64, f32)>,
 {
+    spec.validate()
+        .map_err(|error| SourceArrowExportError::Rejected(FailKind::InvalidArgument(error)))?;
     let provenance = spec.provenance();
     if provenance == omo_protocol::map::ValueProvenance::DisplayOnly {
         return Err(SourceArrowExportError::Rejected(FailKind::InvalidArgument(

@@ -30,7 +30,7 @@ use omo_protocol::{
         ForecastSampleState, InspectRequest, InspectResult, LayerProbeRequest, LayerProbeResult,
         LoadFieldRequest, LoadFieldResult, MapBbox, MapExportRequest, MapRunSelector,
         PmtilesLayerInfo, RenderLayerKind, RenderLayerRequest, RenderTilesRequest,
-        RenderTilesResult, RenderedTile, SourceLayout, TileCoord,
+        RenderTilesResult, RenderedTile, SourceLayout, TileCoord, ZarrMapRequest,
     },
     mercator::{TILE_SIZE, frame_stations, is_in_projection},
     messages::parse_fail_kind,
@@ -41,17 +41,55 @@ use serde_json::Value;
 use super::series_panel::SeriesController;
 use crate::host::{
     map_host::{
-        ExportIntent, FieldIntent, InspectIntent, MapAction, MapCompletion, MapOutcome,
-        MapRequestKind, MapRequestScheduler, ProbeIntent, TilesIntent,
+        CacheIntent, ExportIntent, FieldIntent, InspectIntent, MapAction, MapCompletion,
+        MapOutcome, MapRequestKind, MapRequestScheduler, ProbeIntent, TilesIntent,
     },
     map_view::{
-        MapExportKey, TileLruCache, Viewport, compose_state, lead_hours, locked_range,
-        resolve_lead_with_clamp,
+        MapExportKey, TileLruCache, Viewport, compose_state, forecast_frame_ready, lead_hours,
+        locked_range, monotonic_presentation_time, resolve_lead_with_clamp,
     },
     runtime::EngineHandle,
 };
 
 const JOB_ID: u64 = 1;
+
+fn cache_clear_after_cancel(
+    scheduler: &mut MapRequestScheduler,
+    body: Value,
+) -> (Option<(u64, MapRequestKind)>, Vec<MapAction>) {
+    let active = scheduler.cancel_running();
+    let actions = scheduler.submit_cache(CacheIntent { body });
+    (active, actions)
+}
+
+fn zarr_cache_summary(usage: &omo_protocol::zarr::ZarrCacheUsage) -> String {
+    format!(
+        "{} · {} · logical {} / {} bytes · physical {} bytes",
+        usage.last_checked_at.as_deref().unwrap_or("unknown"),
+        if usage.retention_allowed {
+            "offline retention allowed"
+        } else {
+            "offline retention unavailable"
+        },
+        usage.used_bytes,
+        usage.capacity_bytes,
+        usage.disk_bytes
+    )
+}
+
+fn next_zarr_region<'a>(entries: &'a [(String, bool)], selected: &str) -> Option<&'a str> {
+    let eligible: Vec<_> = entries
+        .iter()
+        .filter(|(_, is_zarr)| *is_zarr)
+        .map(|(id, _)| id.as_str())
+        .collect();
+    let next = eligible
+        .iter()
+        .position(|id| *id == selected)
+        .map_or(0, |index| (index + 1) % eligible.len());
+    eligible.get(next).copied()
+}
+
 /// Map request ids live in their own space so they never collide with `request_count` ids.
 const FIRST_MAP_REQUEST_ID: u64 = 1 << 40;
 pub(super) const FORECAST_LAYER: &str = "forecast";
@@ -121,6 +159,8 @@ pub(super) struct LoadedField {
     pub stations_hash: Option<String>,
     pub doc_id: String,
     pub worker_generation: u64,
+    pub zarr_selection: Option<omo_protocol::zarr::ZarrSelection>,
+    pub presented_at: Instant,
     pub result: LoadFieldResult,
 }
 
@@ -139,6 +179,7 @@ enum Pending {
         stations_hash: Option<String>,
         doc_id: String,
         worker_generation: u64,
+        zarr_selection: Option<omo_protocol::zarr::ZarrSelection>,
     },
     Probe {
         layer_id: String,
@@ -152,7 +193,10 @@ enum Pending {
     Export {
         path: PathBuf,
         key: MapExportKey,
+        distribution_notice: Option<String>,
     },
+    Cache,
+    CacheClear,
 }
 
 #[derive(Clone)]
@@ -165,6 +209,8 @@ pub(super) struct MapController {
     input_revision: Signal<u64>,
     sched: Rc<RefCell<MapRequestScheduler>>,
     pending: Rc<RefCell<HashMap<u64, Pending>>>,
+    masked_requests: Rc<RefCell<HashSet<u64>>>,
+    clear_after_restart: Rc<Cell<bool>>,
     field_revision: Rc<Cell<u64>>,
     render_counter: Rc<Cell<u64>>,
     tile_ids: Rc<Cell<u64>>,
@@ -173,6 +219,7 @@ pub(super) struct MapController {
     field_retry: Rc<Cell<Option<Instant>>>,
     field_retries: Rc<Cell<u32>>,
     autoloaded_for: Rc<RefCell<Option<(String, String, String)>>>,
+    zarr_next_tick: Rc<Cell<Option<Instant>>>,
     fit_pending: Rc<Cell<bool>>,
     pub(super) drag_last: Rc<Cell<Option<(f32, f32)>>>,
     wheel_accum: Rc<Cell<f32>>,
@@ -180,6 +227,7 @@ pub(super) struct MapController {
     laid_out: Signal<bool>,
     pub(super) tiles: Signal<TileLruCache<TileKey, StoredTile>>,
     pub field: Signal<Option<LoadedField>>,
+    pending_field: Rc<RefCell<Option<LoadedField>>>,
     pub field_stale: Signal<Option<String>>,
     pub settled_key: Signal<Option<MapPreviewKey>>,
     pub requested_valid_time: Signal<Option<String>>,
@@ -211,6 +259,11 @@ pub(super) struct MapController {
     /// Manual export path entry when the native save chooser is unavailable.
     pub export_manual_open: Signal<bool>,
     pub export_path_input: Signal<String>,
+    pub zarr_playing: Signal<bool>,
+    pub zarr_cache_enabled: Signal<bool>,
+    pub zarr_cache_capacity: Signal<String>,
+    pub zarr_cache_usage: Signal<Option<omo_protocol::zarr::ZarrCacheUsage>>,
+    pub zarr_cache_status: Signal<String>,
     #[cfg(feature = "map-cef")]
     pub(super) local_http_session: Signal<Option<Value>>,
     #[cfg(feature = "map-cef")]
@@ -233,6 +286,8 @@ impl MapController {
             input_revision: signal(1),
             sched: Rc::new(RefCell::new(MapRequestScheduler::new(FIRST_MAP_REQUEST_ID))),
             pending: Rc::new(RefCell::new(HashMap::new())),
+            masked_requests: Rc::new(RefCell::new(HashSet::new())),
+            clear_after_restart: Rc::new(Cell::new(false)),
             field_revision: Rc::new(Cell::new(0)),
             render_counter: Rc::new(Cell::new(0)),
             tile_ids: Rc::new(Cell::new(0)),
@@ -241,6 +296,7 @@ impl MapController {
             field_retry: Rc::new(Cell::new(None)),
             field_retries: Rc::new(Cell::new(0)),
             autoloaded_for: Rc::new(RefCell::new(None)),
+            zarr_next_tick: Rc::new(Cell::new(None)),
             fit_pending: Rc::new(Cell::new(true)),
             drag_last: Rc::new(Cell::new(None)),
             wheel_accum: Rc::new(Cell::new(0.0)),
@@ -248,6 +304,7 @@ impl MapController {
             laid_out: signal(false),
             tiles: signal(TileLruCache::new()),
             field: signal(None),
+            pending_field: Rc::new(RefCell::new(None)),
             field_stale: signal(None),
             settled_key: signal(None),
             requested_valid_time: signal(None),
@@ -273,6 +330,11 @@ impl MapController {
             exporting: signal(false),
             export_manual_open: signal(false),
             export_path_input: signal(String::new()),
+            zarr_playing: signal(false),
+            zarr_cache_enabled: signal(false),
+            zarr_cache_capacity: signal("67108864".into()),
+            zarr_cache_usage: signal(None),
+            zarr_cache_status: signal("Zarr cache status not checked.".into()),
             #[cfg(feature = "map-cef")]
             local_http_session: signal(None),
             #[cfg(feature = "map-cef")]
@@ -285,16 +347,29 @@ impl MapController {
         let this = controller.clone();
         effect(move || {
             let ready = this.worker_ready.get();
+            if ready && this.clear_after_restart.replace(false) {
+                this.zarr_cache_request(omo_protocol::zarr::ZarrCacheRequest {
+                    action: omo_protocol::zarr::ZarrCacheAction::Clear,
+                    enabled: None,
+                    capacity_bytes: None,
+                });
+            }
             let catalog_ready = this.series.catalog.get().is_some();
             let laid_out = this.laid_out.get();
             let entry_id = this.series.selected_entry.get();
             let statistic = this.series.icechunk_statistic.get();
+            let zarr_ready = this
+                .series
+                .selected_catalog_entry_tracked()
+                .is_none_or(|entry| {
+                    entry.zarr_layout.is_none() || this.series.zarr_catalog.get().is_some()
+                });
             let hash = this
                 .series
                 .snapshot
                 .get()
                 .map(|snapshot| snapshot.content_sha256);
-            if !(ready && catalog_ready && laid_out && !entry_id.is_empty()) {
+            if !(ready && catalog_ready && laid_out && !entry_id.is_empty() && zarr_ready) {
                 return;
             }
             if let Some(hash) = hash {
@@ -327,8 +402,31 @@ impl MapController {
                 }
             }
         });
+        let this = controller.clone();
+        let checked_cache = Rc::new(RefCell::new(None::<(u64, String)>));
+        effect({
+            let checked_cache = Rc::clone(&checked_cache);
+            move || {
+                if !this.worker_ready.get() {
+                    return;
+                }
+                let Some(entry) = this.series.selected_catalog_entry_tracked() else {
+                    return;
+                };
+                if entry.zarr_layout.is_none() {
+                    return;
+                }
+                let identity = (this.worker_generation.get(), entry.id);
+                if checked_cache.borrow().as_ref() == Some(&identity) {
+                    return;
+                }
+                *checked_cache.borrow_mut() = Some(identity);
+                this.refresh_zarr_cache();
+            }
+        });
 
-        // Debounced follow-ups: field coverage after pans, one retry after worker `busy`.
+        // Debounced follow-ups: field coverage after pans, one retry after worker `busy`, and
+        // one-hour native Zarr playback ticks. Every request still goes through the map scheduler.
         let this = controller.clone();
         set_interval(Duration::from_millis(150), move || {
             if let Some(since) = this.coverage_dirty.get()
@@ -349,6 +447,28 @@ impl MapController {
             {
                 this.field_retry.set(None);
                 this.request_field(None);
+            }
+            if this.zarr_playing.get_untracked()
+                && !this.loading.get_untracked()
+                && matches!(
+                    this.field
+                        .get_untracked()
+                        .as_ref()
+                        .map(|f| f.result.source_layout),
+                    Some(SourceLayout::ZarrStatistics)
+                )
+            {
+                let now = Instant::now();
+                if this
+                    .zarr_next_tick
+                    .get()
+                    .is_none_or(|deadline| now >= deadline)
+                {
+                    this.zarr_next_tick.set(Some(now + Duration::from_secs(1)));
+                    this.step_valid_time(1);
+                }
+            } else {
+                this.zarr_next_tick.set(None);
             }
         });
         controller
@@ -404,10 +524,13 @@ impl MapController {
             ice_init.trim().to_owned()
         } else {
             matching_field
-                .map(|f| f.result.run.reference_time_utc.clone())
+                .and_then(|field| field.result.zarr.as_ref())
+                .map(|identity| identity.run_ref.0.clone())
+                .or_else(|| matching_field.map(|field| field.result.run.reference_time_utc.clone()))
                 .unwrap_or_else(|| "latest_complete".into())
         };
-        let icechunk_snapshot_id = (!ice_snap.trim().is_empty()).then(|| ice_snap.trim().to_owned());
+        let icechunk_snapshot_id =
+            (!ice_snap.trim().is_empty()).then(|| ice_snap.trim().to_owned());
         let icechunk_statistic = (!ice_stat.trim().is_empty()).then(|| ice_stat.trim().to_owned());
         let valid_time_utc = Self::read_sig(self.requested_valid_time, tracked)
             .or_else(|| matching_field.map(|f| f.result.valid_time_utc.clone()))
@@ -428,6 +551,15 @@ impl MapController {
             catalog_entry_id,
             catalog_version,
             run_ref,
+            active_metric: matching_field
+                .and_then(|field| field.result.zarr.as_ref())
+                .map(|identity| identity.active_array.clone()),
+            selection_id: matching_field
+                .and_then(|field| field.result.zarr.as_ref())
+                .map(|identity| identity.selection_id.0.clone()),
+            region_version: matching_field
+                .and_then(|field| field.result.zarr.as_ref())
+                .map(|identity| identity.region_version.clone()),
             icechunk_snapshot_id,
             icechunk_statistic,
             valid_time_utc,
@@ -502,6 +634,45 @@ impl MapController {
             return;
         }
         self.settled_key.set(Some(current));
+    }
+
+    fn publish_field(&self, mut field: LoadedField) {
+        field.presented_at = monotonic_presentation_time(
+            Instant::now(),
+            self.field
+                .get_untracked()
+                .map(|current| current.presented_at),
+        );
+        self.requested_valid_time
+            .set(Some(field.result.valid_time_utc.clone()));
+        self.readout.set(None);
+        self.field.set(Some(field));
+        self.pending_field.borrow_mut().take();
+        self.loading.set(false);
+    }
+
+    fn staged_frame_ready(&self, field: &LoadedField) -> bool {
+        let key = self.render_key(field);
+        let visible = self
+            .viewport
+            .get_untracked()
+            .visible_tiles()
+            .into_iter()
+            .map(|tile| (tile.coord.z, tile.coord.x, tile.coord.y));
+        forecast_frame_ready(visible, |tile| {
+            self.tiles
+                .with(|store| store.get_peek(tile).is_some_and(|stored| stored.key == key))
+        })
+    }
+
+    fn publish_staged_frame_if_ready(&self) {
+        let Some(field) = self.pending_field.borrow().clone() else {
+            return;
+        };
+        if !self.forecast_visible() || self.staged_frame_ready(&field) {
+            self.publish_field(field);
+            self.maybe_mark_settled();
+        }
     }
 
     // ---- derived state ------------------------------------------------------------------
@@ -736,6 +907,9 @@ impl MapController {
                 latitude: lat,
                 longitude: lon,
                 sample: ForecastSampleState::LayerHidden,
+                source_layout: None,
+                source_object: None,
+                object_version: None,
             }));
         }
     }
@@ -778,6 +952,10 @@ impl MapController {
         let Some((request_id, kind)) = active else {
             return false;
         };
+        if kind == MapRequestKind::RenderTiles {
+            self.pending_field.borrow_mut().take();
+            self.loading.set(false);
+        }
         match self.engine.cancel(JOB_ID, request_id) {
             Ok(()) => {
                 self.status
@@ -816,9 +994,17 @@ impl MapController {
                         .map(|s| s.content_sha256),
                     doc_id: self.doc_id.get_untracked(),
                     worker_generation: self.worker_generation.get_untracked(),
+                    zarr_selection: zarr_selection_from_load_body(body),
                 })
             }
             MapRequestKind::Inspect => Some(Pending::Inspect),
+            MapRequestKind::ZarrCache => Some(
+                if body.pointer("/action").and_then(Value::as_str) == Some("clear") {
+                    Pending::CacheClear
+                } else {
+                    Pending::Cache
+                },
+            ),
             MapRequestKind::LayerProbe => {
                 let layer_id = body.get("layer_id").and_then(Value::as_str)?.to_owned();
                 Some(Pending::Probe { layer_id })
@@ -831,6 +1017,7 @@ impl MapController {
                 Some(Pending::Export {
                     path,
                     key: self.current_export_key(false),
+                    distribution_notice: self.active_zarr_distribution_notice(),
                 })
             }
             MapRequestKind::RenderTiles => {
@@ -840,7 +1027,11 @@ impl MapController {
                     .iter()
                     .any(|l| l.kind == RenderLayerKind::ForecastField)
                 {
-                    self.field.get_untracked().map(|f| self.render_key(&f))
+                    self.pending_field
+                        .borrow()
+                        .clone()
+                        .or_else(|| self.field.get_untracked())
+                        .map(|f| self.render_key(&f))
                 } else {
                     None
                 };
@@ -919,7 +1110,10 @@ impl MapController {
                 .set("Select a ready catalog entry first.".into());
             return;
         };
+        self.pending_field.borrow_mut().take();
         let is_icechunk = entry.layout.kind == omo_protocol::series::ICECHUNK_LAYOUT_KIND;
+        let is_zarr = entry.zarr_layout.is_some();
+        let explicit_valid_requested = valid_time.is_some();
         let explicit_icechunk_run = if is_icechunk {
             match self.series.icechunk_map_run_selector() {
                 Ok(MapRunSelector::Explicit(utc)) => Some(utc),
@@ -937,6 +1131,7 @@ impl MapController {
                 && explicit_icechunk_run
                     .as_deref()
                     .is_none_or(|utc| f.result.run.reference_time_utc == utc)
+                && (!is_zarr || f.result.source_layout == SourceLayout::ZarrStatistics)
         });
         let (run, valid) = match (&current, valid_time) {
             (Some(field), Some(valid)) => (
@@ -971,6 +1166,118 @@ impl MapController {
             .map(|s| s.content_sha256);
         let doc_id = self.doc_id.get_untracked();
         let worker_generation = self.worker_generation.get_untracked();
+        let (zarr, run, valid) = if is_zarr {
+            let Some(discovery) = self.series.zarr_catalog.get_untracked() else {
+                self.status
+                    .set("Check Zarr access before loading a map field.".into());
+                return;
+            };
+            let selected = self.series.zarr_selected_metrics.get_untracked();
+            let Some(active_index) = selected.first().copied() else {
+                self.status
+                    .set("Select a Zarr metric before loading a map field.".into());
+                return;
+            };
+            let metrics = selected
+                .into_iter()
+                .filter_map(|index| discovery.metrics.get(index).cloned())
+                .collect::<Vec<_>>();
+            let Some(active_array) = discovery
+                .metrics
+                .get(active_index)
+                .map(|metric| metric.array_name.clone())
+            else {
+                self.status
+                    .set("The selected Zarr metric is no longer available.".into());
+                return;
+            };
+            let start_raw = self.series.window_start.get_untracked();
+            let end_raw = self.series.window_end.get_untracked();
+            let window = match parse_zarr_map_window(&start_raw, &end_raw) {
+                Ok(window) => window,
+                Err(error) => {
+                    self.status.set(error);
+                    return;
+                }
+            };
+            let selection = omo_protocol::zarr::ZarrSelection {
+                group: discovery.group,
+                metrics: metrics.clone(),
+                window,
+            };
+            let run_candidate = match self.series.zarr_run_choice.get_untracked() {
+                omo_project::doc::ZarrBatchChoice::Explicit(reference_time_utc) => discovery
+                    .runs
+                    .iter()
+                    .find(|candidate| candidate.run.reference_time_utc == reference_time_utc),
+                omo_project::doc::ZarrBatchChoice::LatestComplete => None,
+            };
+            let (series_run, shared_run_ref) = self
+                .series
+                .resolve_shared_zarr_run(&entry.id, &selection);
+            let (run, run_ref) = match series_run {
+                omo_protocol::series::RunSelector::Explicit { reference_time_utc } => (
+                    MapRunSelector::Explicit(reference_time_utc),
+                    shared_run_ref,
+                ),
+                omo_protocol::series::RunSelector::LatestComplete(_) => {
+                    if let Some(field) = self.field.get_untracked().filter(|f| {
+                        f.entry_id == entry.id
+                            && f.result.source_layout == SourceLayout::ZarrStatistics
+                    }) {
+                        let run_ref = field.result.zarr.as_ref().and_then(|zarr| {
+                            reusable_zarr_run_ref(
+                                &zarr.run_ref,
+                                field.zarr_selection.as_ref(),
+                                &selection,
+                            )
+                        });
+                        (
+                            MapRunSelector::Explicit(field.result.run.reference_time_utc.clone()),
+                            run_ref,
+                        )
+                    } else {
+                        (MapRunSelector::LatestComplete, None)
+                    }
+                }
+            };
+            let Some(active_entry) = self.series.selected_catalog_entry() else {
+                return;
+            };
+            let max_lead_hours = run_candidate
+                .map(|candidate| candidate.run.horizon_h)
+                .unwrap_or_else(|| active_entry.cycles.values().copied().max().unwrap_or(0));
+            let request = ZarrMapRequest {
+                active_array,
+                metrics,
+                run_ref: run_ref.clone(),
+                window,
+            };
+            if let Err(error) = request.validate(discovery.group, max_lead_hours) {
+                self.status
+                    .set(format!("Invalid Zarr map selection: {error}"));
+                return;
+            }
+            let valid = if let Some(candidate) = run_candidate {
+                if let Some(requested) = valid.as_ref()
+                    && candidate.run.valid_times.contains(requested)
+                {
+                    valid
+                } else if explicit_valid_requested {
+                    self.status
+                        .set("Requested valid time is outside the selected Zarr run.".into());
+                    return;
+                } else {
+                    candidate.run.valid_times.first().cloned()
+                }
+            } else {
+                valid
+            };
+            self.requested_valid_time.set(valid.clone());
+            (Some(request), run, valid)
+        } else {
+            (None, run, valid)
+        };
         let request = LoadFieldRequest {
             field_id: format!("map-{revision}"),
             catalog_entry: entry,
@@ -979,12 +1286,14 @@ impl MapController {
             valid_time_utc: valid,
             bbox: vp.capped_bbox(FIELD_GUTTER_PX, FIELD_MAX_LAT_DEG, FIELD_MAX_LON_DEG),
             force_data_run: false,
+            zarr,
         };
         let Ok(body) = serde_json::to_value(&request) else {
             return;
         };
         self.loading.set(true);
         self.status.set("Loading forecast field…".into());
+        let zarr_selection = zarr_selection_from_load_body(&body);
         let actions = self
             .sched
             .borrow_mut()
@@ -999,6 +1308,7 @@ impl MapController {
                     stations_hash,
                     doc_id,
                     worker_generation,
+                    zarr_selection,
                 },
             )],
         );
@@ -1050,10 +1360,15 @@ impl MapController {
         if !self.worker_ready.get_untracked() {
             return;
         }
-        let forecast = self.field.get_untracked().filter(|field| {
-            self.forecast_visible()
-                && self.sched.borrow().active_field_revision() == Some(field.revision)
-        });
+        let forecast = self
+            .pending_field
+            .borrow()
+            .clone()
+            .or_else(|| self.field.get_untracked())
+            .filter(|field| {
+                self.forecast_visible()
+                    && self.sched.borrow().active_field_revision() == Some(field.revision)
+            });
         let archives = self.archive_layers();
         if forecast.is_none() && archives.is_empty() {
             self.maybe_mark_settled();
@@ -1107,6 +1422,7 @@ impl MapController {
             }
         }
         if wanted.is_empty() {
+            self.publish_staged_frame_if_ready();
             self.maybe_mark_settled();
             return;
         }
@@ -1337,6 +1653,9 @@ impl MapController {
                     latitude: lat,
                     longitude: lon,
                     sample: ForecastSampleState::LayerHidden,
+                    source_layout: None,
+                    source_object: None,
+                    object_version: None,
                 }));
             }
         } else if id == FORECAST_LAYER {
@@ -1479,6 +1798,13 @@ impl MapController {
             return;
         };
         let next = (index as i64 + i64::from(delta)).clamp(0, times.len() as i64 - 1) as usize;
+        if next == index {
+            if field.result.source_layout == SourceLayout::ZarrStatistics && delta > 0 {
+                self.zarr_playing.set(false);
+                self.zarr_next_tick.set(None);
+            }
+            return;
+        }
         if next != index {
             self.clamp_notice.set(None);
             self.refresh_notices();
@@ -1488,6 +1814,202 @@ impl MapController {
             }
             self.request_field(Some(target));
         }
+    }
+
+    pub fn toggle_zarr_playback(&self) {
+        if self
+            .field
+            .get_untracked()
+            .is_some_and(|field| field.result.source_layout == SourceLayout::ZarrStatistics)
+        {
+            let was_playing = self.zarr_playing.get_untracked();
+            self.zarr_playing.set(!was_playing);
+            self.zarr_next_tick.set(None);
+            if was_playing {
+                self.cancel_active();
+                if let Some(field) = self.field.get_untracked() {
+                    self.requested_valid_time
+                        .set(Some(field.result.valid_time_utc.clone()));
+                }
+            }
+        }
+    }
+
+    pub fn cycle_zarr_map_metric(&self) {
+        let Some(discovery) = self.series.zarr_catalog.get_untracked() else {
+            return;
+        };
+        if discovery.metrics.is_empty() {
+            return;
+        }
+        let current = self
+            .series
+            .zarr_selected_metrics
+            .get_untracked()
+            .first()
+            .copied();
+        let next = current.map_or(0, |index| (index + 1) % discovery.metrics.len());
+        self.series.zarr_selected_metrics.set(vec![next]);
+        if let Some(metric) = discovery.metrics.get(next) {
+            self.series
+                .zarr_selected_metric_names
+                .set(vec![metric.array_name.clone()]);
+            self.series
+                .zarr_active_metric_name
+                .set(Some(metric.array_name.clone()));
+        }
+        let valid_time = self
+            .field
+            .get_untracked()
+            .filter(|field| field.result.source_layout == SourceLayout::ZarrStatistics)
+            .map(|field| field.result.valid_time_utc);
+        self.request_field(valid_time);
+    }
+
+    pub fn cycle_zarr_region(&self) {
+        let entries = self.series.all_entries();
+        let candidates: Vec<_> = entries
+            .iter()
+            .map(|entry| (entry.id.clone(), entry.zarr_layout.is_some()))
+            .collect();
+        let current = self.series.selected_entry.get_untracked();
+        if let Some(next) = next_zarr_region(&candidates, &current)
+            && let Some(entry) = entries.iter().find(|entry| entry.id == next)
+        {
+            self.series.select_entry(entry);
+        }
+    }
+
+    pub fn refresh_zarr_cache(&self) {
+        self.zarr_cache_request(omo_protocol::zarr::ZarrCacheRequest {
+            action: omo_protocol::zarr::ZarrCacheAction::Status,
+            enabled: None,
+            capacity_bytes: None,
+        });
+    }
+
+    pub fn configure_zarr_cache(&self, enabled: bool) {
+        let capacity_bytes = self
+            .zarr_cache_capacity
+            .get_untracked()
+            .trim()
+            .parse::<u64>()
+            .ok()
+            .filter(|value| *value > 0);
+        let Some(capacity_bytes) = capacity_bytes else {
+            self.zarr_cache_status
+                .set("Cache capacity must be a positive byte count.".into());
+            return;
+        };
+        self.zarr_cache_request(omo_protocol::zarr::ZarrCacheRequest {
+            action: omo_protocol::zarr::ZarrCacheAction::Configure,
+            enabled: Some(enabled),
+            capacity_bytes: Some(capacity_bytes),
+        });
+    }
+
+    pub fn clear_zarr_cache(&self) {
+        self.mask_zarr_content("The private Zarr cache is being cleared.");
+        let request = omo_protocol::zarr::ZarrCacheRequest {
+            action: omo_protocol::zarr::ZarrCacheAction::Clear,
+            enabled: None,
+            capacity_bytes: None,
+        };
+        if !self.worker_ready.get_untracked() {
+            self.clear_after_restart.set(true);
+            self.zarr_cache_status
+                .set("The engine is not ready; cache clear is queued.".into());
+            return;
+        }
+        let Ok(body) = serde_json::to_value(request) else {
+            return;
+        };
+        self.clear_after_restart.set(true);
+        let (active, actions) = cache_clear_after_cancel(&mut self.sched.borrow_mut(), body);
+        if let Some((request_id, _)) = active {
+            self.masked_requests.borrow_mut().insert(request_id);
+            if let Err(error) = self.engine.cancel(JOB_ID, request_id) {
+                self.zarr_cache_status.set(format!(
+                    "Could not cancel map request {request_id}: {error}"
+                ));
+            }
+        }
+        self.dispatch(
+            actions,
+            &mut vec![(MapRequestKind::ZarrCache, Pending::CacheClear)],
+        );
+        self.after_progress();
+    }
+    fn zarr_cache_request(&self, request: omo_protocol::zarr::ZarrCacheRequest) {
+        if !self.worker_ready.get_untracked() {
+            self.zarr_cache_status
+                .set("The engine is not ready.".into());
+            return;
+        }
+        let Ok(body) = serde_json::to_value(request) else {
+            return;
+        };
+        let clearing = body.pointer("/action").and_then(Value::as_str) == Some("clear");
+        if clearing {
+            self.clear_after_restart.set(true);
+        }
+        let actions = self.sched.borrow_mut().submit_cache(CacheIntent { body });
+        self.dispatch(
+            actions,
+            &mut vec![(
+                MapRequestKind::ZarrCache,
+                if clearing {
+                    Pending::CacheClear
+                } else {
+                    Pending::Cache
+                },
+            )],
+        );
+        self.after_progress();
+    }
+
+    pub(super) fn has_zarr_data(&self) -> bool {
+        self.field
+            .get_untracked()
+            .is_some_and(|field| field.result.source_layout == SourceLayout::ZarrStatistics)
+    }
+
+    pub(super) fn revoke_zarr_access(&self, reason: &str) {
+        let has_zarr = self.has_zarr_data()
+            || self
+                .series
+                .selected_catalog_entry()
+                .is_some_and(|entry| entry.zarr_layout.is_some());
+        if !has_zarr {
+            return;
+        }
+        if let Some((request_id, _)) = self.sched.borrow_mut().cancel_running() {
+            let _ = self.engine.cancel(JOB_ID, request_id);
+        }
+        self.sched.borrow_mut().clear();
+        self.pending.borrow_mut().clear();
+        self.mask_zarr_content(reason);
+    }
+
+    fn mask_zarr_content(&self, reason: &str) {
+        self.pending_field.borrow_mut().take();
+        self.field.set(None);
+        self.tiles.set(TileLruCache::new());
+        self.readout.set(None);
+        self.export_saved.set(None);
+        self.exporting.set(false);
+        self.field_stale.set(None);
+        self.settled_key.set(None);
+        self.requested_valid_time.set(None);
+        self.loading.set(false);
+        self.zarr_playing.set(false);
+        self.zarr_next_tick.set(None);
+        self.zarr_cache_usage.set(None);
+        self.zarr_cache_enabled.set(false);
+        self.bump_input_revision();
+        self.status.set(format!(
+            "Zarr access revoked; restricted map content hidden · {reason}"
+        ));
     }
 
     // ---- composite PNG export (`FR-021`) -----------------------------------------------
@@ -1655,6 +2177,14 @@ impl MapController {
         Ok(request)
     }
 
+    fn active_zarr_distribution_notice(&self) -> Option<String> {
+        let field = self.field.get_untracked()?;
+        if field.result.source_layout != SourceLayout::ZarrStatistics {
+            return None;
+        }
+        super::zarr_export_distribution_warning(&[field.result.valid_time_utc])
+    }
+
     pub fn export_png(&self, path: PathBuf, overwrite_confirmed: bool) {
         if !path.is_absolute() {
             self.status.set("Enter an absolute export path.".into());
@@ -1677,6 +2207,7 @@ impl MapController {
             }
         };
         let export_key = self.current_export_key(false);
+        let distribution_notice = self.active_zarr_distribution_notice();
         let field_revision = self
             .field
             .get_untracked()
@@ -1692,8 +2223,15 @@ impl MapController {
             "map_export": snapshot,
         });
         self.exporting.set(true);
-        self.status
-            .set(format!("Exporting the map to {}…", path.display()));
+        if let Some(notice) = &distribution_notice {
+            self.status.set(format!(
+                "Exporting the map to {}… {notice}",
+                path.display()
+            ));
+        } else {
+            self.status
+                .set(format!("Exporting the map to {}…", path.display()));
+        }
         let actions = self.sched.borrow_mut().submit_export(ExportIntent {
             field_revision,
             body,
@@ -1711,6 +2249,7 @@ impl MapController {
                 Pending::Export {
                     path,
                     key: export_key,
+                    distribution_notice,
                 },
             )],
         );
@@ -1844,9 +2383,37 @@ impl MapController {
     }
 
     pub fn on_worker_restart(&self) {
-        self.sched.borrow_mut().worker_restarted();
+        if self.masked_requests.borrow().len() > 0 {
+            self.clear_after_restart.set(true);
+        }
+        self.masked_requests.borrow_mut().clear();
+        let revoked_zarr = self
+            .field
+            .get_untracked()
+            .is_some_and(|field| field.result.source_layout == SourceLayout::ZarrStatistics);
+        if revoked_zarr {
+            self.sched.borrow_mut().clear();
+        } else {
+            self.sched.borrow_mut().worker_restarted();
+        }
         self.pending.borrow_mut().clear();
         self.loading.set(false);
+        if revoked_zarr {
+            self.field.set(None);
+            self.tiles.set(TileLruCache::new());
+            self.readout.set(None);
+            self.export_saved.set(None);
+            self.exporting.set(false);
+            self.field_stale.set(None);
+            self.settled_key.set(None);
+            self.requested_valid_time.set(None);
+            self.zarr_playing.set(false);
+            self.zarr_cache_enabled.set(false);
+            self.zarr_cache_usage.set(None);
+            self.bump_input_revision();
+            self.status
+                .set("Engine restarted; native Zarr access must be verified again.".into());
+        }
         if self.exporting.get_untracked() {
             self.exporting.set(false);
             self.status.set(
@@ -1876,20 +2443,29 @@ impl MapController {
             return false;
         }
         match kind {
-            "progress" => true,
+            "progress" => {
+                if let Some(status) = super::zarr_progress_status(body) {
+                    self.status.set(status);
+                }
+                true
+            }
             "result" | "export_committed" => {
                 let pending = self.pending.borrow_mut().remove(&request_id);
+                let masked = self.masked_requests.borrow_mut().remove(&request_id);
                 let (completion, actions) = self
                     .sched
                     .borrow_mut()
                     .complete(request_id, MapOutcome::Success(body.clone()));
-                self.apply_completion(completion, pending);
+                if !masked {
+                    self.apply_completion(completion, pending);
+                }
                 self.dispatch(actions, &mut Vec::new());
                 self.after_progress();
                 true
             }
             "failed" => {
                 let pending = self.pending.borrow_mut().remove(&request_id);
+                let masked = self.masked_requests.borrow_mut().remove(&request_id);
                 let message = body
                     .get("message")
                     .and_then(Value::as_str)
@@ -1915,7 +2491,13 @@ impl MapController {
                     self.busy_retry
                         .set(Some(Instant::now() + Duration::from_millis(500)));
                 }
-                self.apply_completion_with_busy(completion, pending, busy);
+                if super::zarr_auth_revoked(body) {
+                    self.revoke_zarr_access(&message);
+                    return true;
+                }
+                if !masked {
+                    self.apply_completion_with_busy(completion, pending, busy);
+                }
                 self.dispatch(actions, &mut Vec::new());
                 self.after_progress();
                 true
@@ -1928,7 +2510,8 @@ impl MapController {
         let loading = matches!(
             self.sched.borrow().running_request(),
             Some((_, MapRequestKind::LoadField))
-        ) || self.sched.borrow().field_state_is_loading();
+        ) || self.sched.borrow().field_state_is_loading()
+            || self.pending_field.borrow().is_some();
         if self.loading.get_untracked() != loading {
             self.loading.set(loading);
         }
@@ -1944,9 +2527,25 @@ impl MapController {
         pending: Option<Pending>,
         busy: bool,
     ) {
+        if matches!(pending, Some(Pending::CacheClear))
+            && matches!(
+                completion,
+                MapCompletion::Completed {
+                    kind: MapRequestKind::ZarrCache,
+                    ..
+                } | MapCompletion::RequestFailed {
+                    kind: MapRequestKind::ZarrCache,
+                    ..
+                } | MapCompletion::RequestCancelled {
+                    kind: MapRequestKind::ZarrCache,
+                }
+            )
+        {
+            self.clear_after_restart.set(false);
+        }
         match completion {
             MapCompletion::FieldLoaded { revision, result } => {
-                let (entry_id, catalog_version, stations_hash, doc_id, worker_generation) =
+                let (entry_id, catalog_version, stations_hash, doc_id, worker_generation, zarr_selection) =
                     match pending {
                         Some(Pending::Field {
                             entry_id,
@@ -1954,12 +2553,14 @@ impl MapController {
                             stations_hash,
                             doc_id,
                             worker_generation,
+                            zarr_selection,
                         }) => (
                             entry_id,
                             catalog_version,
                             stations_hash,
                             doc_id,
                             worker_generation,
+                            zarr_selection,
                         ),
                         _ => (
                             self.series.selected_entry.get_untracked(),
@@ -1974,6 +2575,7 @@ impl MapController {
                                 .map(|s| s.content_sha256),
                             self.doc_id.get_untracked(),
                             self.worker_generation.get_untracked(),
+                            None,
                         ),
                     };
                 match serde_json::from_value::<LoadFieldResult>(result) {
@@ -1986,6 +2588,7 @@ impl MapController {
                                 SourceLayout::DataSpatial => "data_spatial",
                                 SourceLayout::DataRun => "data_run",
                                 SourceLayout::Icechunk => "icechunk",
+                                SourceLayout::ZarrStatistics => "zarr_statistics",
                             },
                             result
                                 .fallback_notice
@@ -1995,8 +2598,6 @@ impl MapController {
                         );
                         self.field_stale.set(None);
                         self.field_retries.set(0);
-                        self.requested_valid_time
-                            .set(Some(result.valid_time_utc.clone()));
                         self.status.set(format!("received, not saved · {summary}"));
                         let follow_up = self.lead_target.take().and_then(|lead| {
                             let resolved = resolve_lead_with_clamp(
@@ -2012,17 +2613,41 @@ impl MapController {
                             (resolved.valid_time_utc != result.valid_time_utc)
                                 .then_some(resolved.valid_time_utc)
                         });
-                        self.field.set(Some(LoadedField {
+                        let all_missing = result.stats.valid_count == 0;
+                        let presented_valid_time = result.valid_time_utc.clone();
+                        if result.source_layout == SourceLayout::ZarrStatistics
+                            && let Some(selection) = zarr_selection.clone()
+                        {
+                            self.series.record_zarr_pinned_run(
+                                worker_generation,
+                                entry_id.clone(),
+                                result.run.reference_time_utc.clone(),
+                                result.zarr.as_ref().map(|zarr| zarr.run_ref.clone()),
+                                selection,
+                            );
+                        }
+                        let staged = LoadedField {
                             revision,
                             entry_id,
                             catalog_version,
                             stations_hash,
                             doc_id,
                             worker_generation,
+                            zarr_selection,
+                            presented_at: Instant::now(),
                             result,
-                        }));
-                        self.readout.set(None);
-                        self.refresh_tiles();
+                        };
+                        *self.pending_field.borrow_mut() = Some(staged.clone());
+                        if all_missing {
+                            self.tiles.set(TileLruCache::new());
+                            self.publish_field(staged);
+                            self.status.set(format!(
+                                "No valid values for presented time {presented_valid_time}."
+                            ));
+                            self.maybe_mark_settled();
+                        } else {
+                            self.refresh_tiles();
+                        }
                         if let Some(valid) = follow_up {
                             self.request_field(Some(valid));
                         }
@@ -2090,19 +2715,40 @@ impl MapController {
                     .set(format!("Invalid layer probe reply: {error}")),
             },
             MapCompletion::Completed {
+                kind: MapRequestKind::ZarrCache,
+                result,
+                ..
+            } => match serde_json::from_value::<omo_protocol::zarr::ZarrCacheUsage>(result) {
+                Ok(usage) => {
+                    self.zarr_cache_enabled.set(usage.enabled);
+                    self.zarr_cache_capacity
+                        .set(usage.capacity_bytes.to_string());
+                    self.zarr_cache_status.set(zarr_cache_summary(&usage));
+                    self.zarr_cache_usage.set(Some(usage));
+                }
+                Err(error) => self
+                    .zarr_cache_status
+                    .set(format!("Invalid Zarr cache reply: {error}")),
+            },
+            MapCompletion::Completed {
                 kind: MapRequestKind::Export,
                 result,
                 ..
             } => {
                 self.exporting.set(false);
-                let (path, key) = match pending {
-                    Some(Pending::Export { path, key }) => (
+                let (path, key, distribution_notice) = match pending {
+                    Some(Pending::Export {
+                        path,
+                        key,
+                        distribution_notice,
+                    }) => (
                         result
                             .get("target")
                             .and_then(Value::as_str)
                             .map(str::to_owned)
                             .unwrap_or_else(|| path.to_string_lossy().into_owned()),
                         key,
+                        distribution_notice,
                     ),
                     _ => (
                         result
@@ -2111,9 +2757,15 @@ impl MapController {
                             .unwrap_or_default()
                             .to_owned(),
                         self.current_export_key(false),
+                        self.active_zarr_distribution_notice(),
                     ),
                 };
-                self.status.set(format!("Map exported to {path}"));
+                if let Some(notice) = distribution_notice {
+                    self.status
+                        .set(format!("Map saved locally to {path} — {notice}"));
+                } else {
+                    self.status.set(format!("Map exported to {path}"));
+                }
                 self.export_saved.set(Some((key, path)));
             }
             MapCompletion::RequestCancelled { kind } => {
@@ -2138,6 +2790,10 @@ impl MapController {
                             entry.error = Some(message);
                         });
                     }
+                }
+                MapRequestKind::ZarrCache => {
+                    self.zarr_cache_status
+                        .set(format!("Zarr cache unavailable: {message}"));
                 }
                 _ => {}
             },
@@ -2271,6 +2927,7 @@ impl MapController {
                 });
             }
             this.prune_tiles();
+            this.publish_staged_frame_if_ready();
             this.refresh_tiles();
         });
     }
@@ -2294,6 +2951,73 @@ impl MapController {
             });
         });
     }
+}
+
+#[cfg(test)]
+mod zarr_progress_tests {
+    #[test]
+    fn offline_expiry_for_local_display_revokes_but_new_load_offline_does_not() {
+        // Expired local-display authorization from map_render_tiles/map_inspect revokes Zarr UI.
+        let expired_display = serde_json::json!({
+            "kind": {"kind": "capability", "detail": "reauth_required"},
+            "message": "reauth_required"
+        });
+        assert!(crate::ui::zarr_auth_revoked(&expired_display));
+
+        // An ordinary offline network failure of a new request keeps the stale previous result.
+        let offline_new_request = serde_json::json!({
+            "kind": {"kind": "capability", "detail": "remote_unavailable"},
+            "message": "remote_unavailable"
+        });
+        assert!(!crate::ui::zarr_auth_revoked(&offline_new_request));
+    }
+}
+
+/// `run_ref` is registered by the worker for an exact metric set and lead window. Only reuse the
+/// loaded field's reference when the next request asks for that exact same selection; otherwise
+/// the caller must pass `None` so the worker pins a fresh `run_ref` for the changed selection.
+fn parse_zarr_map_window(
+    start_raw: &str,
+    end_raw: &str,
+) -> Result<omo_protocol::zarr::ZarrLeadWindow, String> {
+    let start_h = start_raw
+        .trim()
+        .parse::<u32>()
+        .map_err(|_| "Map window start hour must be a positive integer (1 or greater).".to_owned())?;
+    let end_h = end_raw
+        .trim()
+        .parse::<u32>()
+        .map_err(|_| "Map window end hour must be a positive integer (1 or greater).".to_owned())?;
+    if start_h == 0 {
+        return Err("Map window start hour must be at least 1 (hour 0 is invalid).".into());
+    }
+    if end_h < start_h {
+        return Err(format!(
+            "Map window end hour ({end_h}) must not be before start hour ({start_h})."
+        ));
+    }
+    Ok(omo_protocol::zarr::ZarrLeadWindow { start_h, end_h })
+}
+
+fn reusable_zarr_run_ref(
+    field_run_ref: &omo_protocol::zarr::RunRef,
+    field_selection: Option<&omo_protocol::zarr::ZarrSelection>,
+    requested_selection: &omo_protocol::zarr::ZarrSelection,
+) -> Option<omo_protocol::zarr::RunRef> {
+    field_selection
+        .is_some_and(|bound| bound.covers(requested_selection))
+        .then(|| field_run_ref.clone())
+}
+
+fn zarr_selection_from_load_body(body: &Value) -> Option<omo_protocol::zarr::ZarrSelection> {
+    let req = serde_json::from_value::<LoadFieldRequest>(body.clone()).ok()?;
+    let layout = req.catalog_entry.zarr_layout?;
+    let zarr = req.zarr?;
+    Some(omo_protocol::zarr::ZarrSelection {
+        group: layout.group,
+        metrics: zarr.metrics,
+        window: zarr.window,
+    })
 }
 
 /// True when every part of `inner` lies within `outer` (latitude band and longitude segments).
@@ -2369,6 +3093,78 @@ mod tests {
     use omo_protocol::map::{ForecastSampleState, InspectResult, ValueProvenance};
 
     use super::{RenderKey, StoredTile, forecast_tile_needs_worker, hud_text, recolor_values};
+
+    #[test]
+    fn region_cycle_skips_non_zarr_entries_and_wraps() {
+        use super::next_zarr_region;
+
+        let entries = vec![
+            ("raster".into(), false),
+            ("coarse".into(), true),
+            ("archive".into(), false),
+            ("fine".into(), true),
+        ];
+        assert_eq!(next_zarr_region(&entries, "coarse"), Some("fine"));
+        assert_eq!(next_zarr_region(&entries, "fine"), Some("coarse"));
+        assert_eq!(next_zarr_region(&entries, "raster"), Some("coarse"));
+        assert_eq!(next_zarr_region(&[], "fine"), None);
+    }
+
+    #[test]
+    fn cache_clear_waits_for_cancelled_request_completion() {
+        use super::cache_clear_after_cancel;
+        use crate::host::map_host::{MapAction, MapRequestKind, MapRequestScheduler, TilesIntent};
+        use serde_json::json;
+
+        let mut scheduler = MapRequestScheduler::new(41);
+        let active = scheduler.submit_tiles(TilesIntent {
+            field_revision: 0,
+            body: json!({"tiles": true}),
+        });
+        assert!(matches!(
+            active.as_slice(),
+            [MapAction::Send {
+                request_id: 41,
+                kind: MapRequestKind::RenderTiles,
+                ..
+            }]
+        ));
+        let (cancel, clear) = cache_clear_after_cancel(&mut scheduler, json!({"action":"clear"}));
+        assert_eq!(cancel, Some((41, MapRequestKind::RenderTiles)));
+        assert!(clear.is_empty());
+        let (_, next) = scheduler.complete(
+            41,
+            crate::host::map_host::MapOutcome::Failure {
+                message: "cancelled".into(),
+                cancelled: true,
+            },
+        );
+        assert!(
+            matches!(next.as_slice(), [MapAction::Send { request_id: 42, kind: MapRequestKind::ZarrCache, body }] if body == &json!({"action":"clear"}))
+        );
+    }
+
+    #[test]
+    fn retention_status_uses_worker_usage_and_offline_values() {
+        use super::zarr_cache_summary;
+        use omo_protocol::zarr::ZarrCacheUsage;
+
+        let usage = ZarrCacheUsage {
+            enabled: false,
+            capacity_bytes: 2048,
+            used_bytes: 123,
+            disk_bytes: 456,
+            cache_epoch: 7,
+            last_checked_at: Some("worker-time".into()),
+            retention_allowed: false,
+        };
+        let summary = zarr_cache_summary(&usage);
+        assert_eq!(
+            summary,
+            "worker-time · offline retention unavailable · logical 123 / 2048 bytes · physical 456 bytes"
+        );
+        assert!(!usage.enabled);
+    }
 
     #[test]
     fn recolored_cached_tiles_do_not_submit_worker_requests() {
@@ -2456,6 +3252,9 @@ mod tests {
                 provenance: ValueProvenance::NativeNumeric,
                 stale: false,
             },
+            source_layout: None,
+            source_object: None,
+            object_version: None,
         };
         let text = hud_text(
             Some((121.47, 31.23)),
@@ -2469,5 +3268,101 @@ mod tests {
             text.contains("sample-raster.pmtiles: display only"),
             "{text}"
         );
+    }
+
+    fn zarr_selection_for_test(
+        names: &[&str],
+        start_h: u32,
+        end_h: u32,
+    ) -> omo_protocol::zarr::ZarrSelection {
+        use omo_protocol::zarr::{ZarrGroup, ZarrLeadWindow, ZarrMetric, ZarrSelection, ZarrStatistic};
+        ZarrSelection {
+            group: ZarrGroup::Res0p1,
+            metrics: names
+                .iter()
+                .map(|name| ZarrMetric {
+                    group: ZarrGroup::Res0p1,
+                    array_name: format!("{name}_mean"),
+                    variable: (*name).to_owned(),
+                    statistic: ZarrStatistic::Mean,
+                })
+                .collect(),
+            window: ZarrLeadWindow { start_h, end_h },
+        }
+    }
+
+    #[test]
+    fn zarr_run_ref_reused_for_same_metric_and_window() {
+        use omo_protocol::zarr::RunRef;
+        use super::reusable_zarr_run_ref;
+
+        let run_ref = RunRef("zr-bound".into());
+        let bound = zarr_selection_for_test(&["temperature_2m"], 1, 72);
+        assert_eq!(
+            reusable_zarr_run_ref(&run_ref, Some(&bound), &bound),
+            Some(run_ref.clone())
+        );
+        assert_eq!(reusable_zarr_run_ref(&run_ref, None, &bound), None);
+    }
+
+    #[test]
+    fn zarr_run_ref_reuses_subsets_and_drops_uncovered_metrics() {
+        use omo_protocol::zarr::RunRef;
+        use super::reusable_zarr_run_ref;
+
+        let run_ref = RunRef("zr-dewpoint".into());
+        let bound = zarr_selection_for_test(&["dewpoint_temperature_2m"], 1, 72);
+        let next = zarr_selection_for_test(&["temperature_2m"], 1, 72);
+        // Uncovered metric must drop the run_ref.
+        assert_eq!(reusable_zarr_run_ref(&run_ref, Some(&bound), &next), None);
+        // Derived subset of metrics covered by the bound run reuses run_ref (data-model.md §1).
+        let multi_bound =
+            zarr_selection_for_test(&["temperature_2m", "dewpoint_temperature_2m"], 1, 72);
+        assert_eq!(
+            reusable_zarr_run_ref(&run_ref, Some(&multi_bound), &next),
+            Some(run_ref.clone())
+        );
+        // Adding a metric outside the bound selection drops run_ref.
+        let widened_metrics = zarr_selection_for_test(
+            &["temperature_2m", "dewpoint_temperature_2m", "wind_speed_100m"],
+            1,
+            72,
+        );
+        assert_eq!(
+            reusable_zarr_run_ref(&run_ref, Some(&multi_bound), &widened_metrics),
+            None
+        );
+    }
+
+    #[test]
+    fn zarr_map_window_rejects_zero_and_reversed_bounds_without_clamping() {
+        use super::parse_zarr_map_window;
+        assert!(parse_zarr_map_window("0", "48").is_err());
+        assert!(parse_zarr_map_window("24", "12").is_err());
+        assert!(parse_zarr_map_window("abc", "24").is_err());
+        assert!(parse_zarr_map_window("1", "xyz").is_err());
+        assert_eq!(
+            parse_zarr_map_window("1", "48").unwrap(),
+            omo_protocol::zarr::ZarrLeadWindow {
+                start_h: 1,
+                end_h: 48
+            }
+        );
+    }
+
+    #[test]
+    fn zarr_run_ref_reuses_subwindows_and_drops_widened_windows() {
+        use omo_protocol::zarr::RunRef;
+        use super::reusable_zarr_run_ref;
+
+        let run_ref = RunRef("zr-window".into());
+        let bound = zarr_selection_for_test(&["temperature_2m"], 1, 72);
+        let narrower = zarr_selection_for_test(&["temperature_2m"], 6, 48);
+        assert_eq!(
+            reusable_zarr_run_ref(&run_ref, Some(&bound), &narrower),
+            Some(run_ref.clone())
+        );
+        let wider = zarr_selection_for_test(&["temperature_2m"], 1, 120);
+        assert_eq!(reusable_zarr_run_ref(&run_ref, Some(&bound), &wider), None);
     }
 }

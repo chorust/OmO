@@ -34,6 +34,23 @@ pub struct PreviewKey {
 }
 
 impl PreviewKey {
+    /// Combines a persisted Zarr selection with the raw-query identity. Map styling is
+    /// intentionally absent, so palette/layer changes can reuse raw values.
+    pub fn with_zarr_selection(
+        mut self,
+        selection: Option<&crate::doc::ZarrProjectSelection>,
+    ) -> Self {
+        if let Some(selection) = selection {
+            let digest = selection.digest();
+            let mut hasher = Sha256::new();
+            hasher.update(self.query_hash.as_bytes());
+            hasher.update([0]);
+            hasher.update(digest.as_bytes());
+            self.query_hash = format!("{:x}", hasher.finalize());
+        }
+        self
+    }
+
     pub fn m1_defaults() -> Self {
         Self {
             doc_id: String::new(),
@@ -60,6 +77,13 @@ pub struct MapPreviewKey {
     pub catalog_entry_id: String,
     pub catalog_version: String,
     pub run_ref: String,
+    /// Native Zarr map identity; absent for existing Icechunk and raster previews.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_metric: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icechunk_snapshot_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

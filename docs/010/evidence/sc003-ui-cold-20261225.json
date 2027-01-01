@@ -1,0 +1,1010 @@
+{
+  "summary": {
+    "method": "SC-003 real desktop UI cold-start 20 sequential attempts on dedicated Xvfb :146; per attempt fresh app process + fresh worker process + empty OMOBENCH_APP_DATA_DIR + empty worker data_dir, valid ADC login retained",
+    "scope_note": "Primary interval ui_discovery_to_presented_ms starts at user selecting Zarr catalog entry (initiates permission verification + catalog discovery) and ends when Series received (1 station, default selected metric) is presented in the UI for window 1..48 h; stations CSV pre-imported & confirmed before t0. Secondary wider interval ui_csv_to_presented_ms also includes CSV station import. Submit interval ui_submit_click_to_presented_ms is measured by external monotonic clock from submit button action to Series received presentation. Values verified against independent Python zarr-python HTTPS GCS truth (oracle.py GcsHttpStore) at actual run reference_time_utc, actual metric and CSV grid coordinates.",
+    "attempts": 20,
+    "successes_ok_full_truth": 20,
+    "success_ratio_percent": 100.0,
+    "sc003_median_target_ms": 6000,
+    "primary_ui_discovery_to_presented": {
+      "nearest_rank_median_ms": 20025.769,
+      "nearest_rank_p95_ms": 27110.701,
+      "standard_median_ms": 20094.6,
+      "sc003_median_met": false
+    },
+    "secondary_ui_csv_to_presented": {
+      "nearest_rank_median_ms": 27814.583,
+      "nearest_rank_p95_ms": 34555.572
+    },
+    "ui_submit_click_to_presented_ms": {
+      "nearest_rank_median_ms": 1744.798,
+      "nearest_rank_p95_ms": 2179.993,
+      "note": "external monotonic from submit button action dispatch to Series received observed in UI; excludes earlier Zarr discovery and window prep"
+    },
+    "pre_query_boot_to_idle_ms_median": 64896.3,
+    "per_sample_status": [
+      "ok",
+      "ok",
+      "ok",
+      "ok",
+      "ok",
+      "ok",
+      "ok",
+      "ok",
+      "ok",
+      "ok",
+      "ok",
+      "ok",
+      "ok",
+      "ok",
+      "ok",
+      "ok",
+      "ok",
+      "ok",
+      "ok",
+      "ok"
+    ],
+    "derived_cross_checks": {
+      "total_truth_mismatches_across_20_exports": 0,
+      "all_rows_48": true,
+      "all_leads_1_to_48_complete": true,
+      "distinct_metrics_used": [
+        "dewpoint_temperature_2m_mean"
+      ],
+      "distinct_cold_download_bytes": [
+        217361
+      ],
+      "zarr_discovery_ms_median": 13214.0,
+      "zarr_discovery_ms_min": 12816.0,
+      "zarr_discovery_ms_max": 28145.0,
+      "ui_discovery_to_presented_ms_min": 19382.455,
+      "ui_discovery_to_presented_ms_max": 35332.713,
+      "discovery_busy_retries_per_sample": [
+        1
+      ],
+      "env_extra_note": "Two-entry catalog (OM default ecmwf_ifs.temperature_2m + Zarr wn3_zarr.res_0p1) used so startup background check_all completes quickly; pre-query wait to sustained Stage: idle (~64.9s median) happened before t0 so startup background checks did not collide with timed query except 1 auto-retry of Refresh Zarr access after select_entry busy/unready in samples. Export/CSV/Sidecar verification and independent Python truth fetch ran after t1 outside timed window."
+    }
+  },
+  "samples": [
+    {
+      "run": 1,
+      "status": "ok",
+      "pre_query_boot_to_idle_ms": 63708.5,
+      "pre_query_csv_import_ms": 6025.6,
+      "discovery_busy_retries": 1,
+      "zarr_discovery_s": 12.901,
+      "window_set_1_48_ok": true,
+      "submit_stage_s": 15.703,
+      "submit_button_at_ms_from_t0": 17841.8,
+      "ui_discovery_to_presented_ms": 19791.873,
+      "ui_csv_to_presented_ms": 27468.433,
+      "ui_submit_click_to_presented_ms": 1950.078,
+      "internal_user_submit_to_presented_ms_list": [],
+      "internal_user_submit_to_presented_48row_ms": null,
+      "last_scan_label": "Last scan: 212.3 KiB (217361 B) · 1.72 s (1721 ms)",
+      "last_scan_bytes_read": 217361,
+      "received_label": "Series received, not saved: 48 rows, 1/1 stations matched.",
+      "ui_reported_rows": 48,
+      "export_reference_time_utc": "2026-12-24T22:00:00Z",
+      "sidecar_window": {
+        "requested": [
+          1,
+          48
+        ],
+        "effective": [
+          1,
+          48
+        ],
+        "truncated": false
+      },
+      "sidecar_zarr_metrics": [
+        {
+          "group": "res_0p1",
+          "array_name": "dewpoint_temperature_2m_mean",
+          "variable": "dewpoint_temperature_2m",
+          "statistic": "mean"
+        }
+      ],
+      "metric_array_name": "dewpoint_temperature_2m_mean",
+      "rows": 48,
+      "expected_rows": 48,
+      "leads_complete_1_48": true,
+      "truth_checked_values": 48,
+      "truth_mismatches": 0,
+      "missing_values": 0
+    },
+    {
+      "run": 2,
+      "status": "ok",
+      "pre_query_boot_to_idle_ms": 62664.4,
+      "pre_query_csv_import_ms": 5937.1,
+      "discovery_busy_retries": 1,
+      "zarr_discovery_s": 13.024,
+      "window_set_1_48_ok": true,
+      "submit_stage_s": 15.734,
+      "submit_button_at_ms_from_t0": 17870.3,
+      "ui_discovery_to_presented_ms": 19590.351,
+      "ui_csv_to_presented_ms": 27217.789,
+      "ui_submit_click_to_presented_ms": 1720.075,
+      "internal_user_submit_to_presented_ms_list": [],
+      "internal_user_submit_to_presented_48row_ms": null,
+      "last_scan_label": "Last scan: 212.3 KiB (217361 B) · 1.65 s (1653 ms)",
+      "last_scan_bytes_read": 217361,
+      "received_label": "Series received, not saved: 48 rows, 1/1 stations matched.",
+      "ui_reported_rows": 48,
+      "export_reference_time_utc": "2026-12-24T22:00:00Z",
+      "sidecar_window": {
+        "requested": [
+          1,
+          48
+        ],
+        "effective": [
+          1,
+          48
+        ],
+        "truncated": false
+      },
+      "sidecar_zarr_metrics": [
+        {
+          "group": "res_0p1",
+          "array_name": "dewpoint_temperature_2m_mean",
+          "variable": "dewpoint_temperature_2m",
+          "statistic": "mean"
+        }
+      ],
+      "metric_array_name": "dewpoint_temperature_2m_mean",
+      "rows": 48,
+      "expected_rows": 48,
+      "leads_complete_1_48": true,
+      "truth_checked_values": 48,
+      "truth_mismatches": 0,
+      "missing_values": 0
+    },
+    {
+      "run": 3,
+      "status": "ok",
+      "pre_query_boot_to_idle_ms": 61191.4,
+      "pre_query_csv_import_ms": 6085.0,
+      "discovery_busy_retries": 1,
+      "zarr_discovery_s": 14.01,
+      "window_set_1_48_ok": true,
+      "submit_stage_s": 16.763,
+      "submit_button_at_ms_from_t0": 18988.8,
+      "ui_discovery_to_presented_ms": 21168.761,
+      "ui_csv_to_presented_ms": 28905.275,
+      "ui_submit_click_to_presented_ms": 2179.993,
+      "internal_user_submit_to_presented_ms_list": [],
+      "internal_user_submit_to_presented_48row_ms": null,
+      "last_scan_label": "Last scan: 212.3 KiB (217361 B) · 2.03 s (2034 ms)",
+      "last_scan_bytes_read": 217361,
+      "received_label": "Series received, not saved: 48 rows, 1/1 stations matched.",
+      "ui_reported_rows": 48,
+      "export_reference_time_utc": "2026-12-24T22:00:00Z",
+      "sidecar_window": {
+        "requested": [
+          1,
+          48
+        ],
+        "effective": [
+          1,
+          48
+        ],
+        "truncated": false
+      },
+      "sidecar_zarr_metrics": [
+        {
+          "group": "res_0p1",
+          "array_name": "dewpoint_temperature_2m_mean",
+          "variable": "dewpoint_temperature_2m",
+          "statistic": "mean"
+        }
+      ],
+      "metric_array_name": "dewpoint_temperature_2m_mean",
+      "rows": 48,
+      "expected_rows": 48,
+      "leads_complete_1_48": true,
+      "truth_checked_values": 48,
+      "truth_mismatches": 0,
+      "missing_values": 0
+    },
+    {
+      "run": 4,
+      "status": "ok",
+      "pre_query_boot_to_idle_ms": 68734.6,
+      "pre_query_csv_import_ms": 5997.0,
+      "discovery_busy_retries": 1,
+      "zarr_discovery_s": 13.22,
+      "window_set_1_48_ok": true,
+      "submit_stage_s": 16.348,
+      "submit_button_at_ms_from_t0": 18525.0,
+      "ui_discovery_to_presented_ms": 20194.218,
+      "ui_csv_to_presented_ms": 27896.259,
+      "ui_submit_click_to_presented_ms": 1669.238,
+      "internal_user_submit_to_presented_ms_list": [],
+      "internal_user_submit_to_presented_48row_ms": null,
+      "last_scan_label": "Last scan: 212.3 KiB (217361 B) · 1.71 s (1705 ms)",
+      "last_scan_bytes_read": 217361,
+      "received_label": "Series received, not saved: 48 rows, 1/1 stations matched.",
+      "ui_reported_rows": 48,
+      "export_reference_time_utc": "2026-12-24T22:00:00Z",
+      "sidecar_window": {
+        "requested": [
+          1,
+          48
+        ],
+        "effective": [
+          1,
+          48
+        ],
+        "truncated": false
+      },
+      "sidecar_zarr_metrics": [
+        {
+          "group": "res_0p1",
+          "array_name": "dewpoint_temperature_2m_mean",
+          "variable": "dewpoint_temperature_2m",
+          "statistic": "mean"
+        }
+      ],
+      "metric_array_name": "dewpoint_temperature_2m_mean",
+      "rows": 48,
+      "expected_rows": 48,
+      "leads_complete_1_48": true,
+      "truth_checked_values": 48,
+      "truth_mismatches": 0,
+      "missing_values": 0
+    },
+    {
+      "run": 5,
+      "status": "ok",
+      "pre_query_boot_to_idle_ms": 62568.7,
+      "pre_query_csv_import_ms": 6155.6,
+      "discovery_busy_retries": 1,
+      "zarr_discovery_s": 13.07,
+      "window_set_1_48_ok": true,
+      "submit_stage_s": 15.852,
+      "submit_button_at_ms_from_t0": 18052.1,
+      "ui_discovery_to_presented_ms": 19801.527,
+      "ui_csv_to_presented_ms": 27597.268,
+      "ui_submit_click_to_presented_ms": 1749.442,
+      "internal_user_submit_to_presented_ms_list": [],
+      "internal_user_submit_to_presented_48row_ms": null,
+      "last_scan_label": "Last scan: 212.3 KiB (217361 B) · 1.51 s (1512 ms)",
+      "last_scan_bytes_read": 217361,
+      "received_label": "Series received, not saved: 48 rows, 1/1 stations matched.",
+      "ui_reported_rows": 48,
+      "export_reference_time_utc": "2026-12-24T22:00:00Z",
+      "sidecar_window": {
+        "requested": [
+          1,
+          48
+        ],
+        "effective": [
+          1,
+          48
+        ],
+        "truncated": false
+      },
+      "sidecar_zarr_metrics": [
+        {
+          "group": "res_0p1",
+          "array_name": "dewpoint_temperature_2m_mean",
+          "variable": "dewpoint_temperature_2m",
+          "statistic": "mean"
+        }
+      ],
+      "metric_array_name": "dewpoint_temperature_2m_mean",
+      "rows": 48,
+      "expected_rows": 48,
+      "leads_complete_1_48": true,
+      "truth_checked_values": 48,
+      "truth_mismatches": 0,
+      "missing_values": 0
+    },
+    {
+      "run": 6,
+      "status": "ok",
+      "pre_query_boot_to_idle_ms": 59048.7,
+      "pre_query_csv_import_ms": 6122.4,
+      "discovery_busy_retries": 1,
+      "zarr_discovery_s": 13.208,
+      "window_set_1_48_ok": true,
+      "submit_stage_s": 15.89,
+      "submit_button_at_ms_from_t0": 17950.8,
+      "ui_discovery_to_presented_ms": 19382.455,
+      "ui_csv_to_presented_ms": 27186.569,
+      "ui_submit_click_to_presented_ms": 1431.702,
+      "internal_user_submit_to_presented_ms_list": [],
+      "internal_user_submit_to_presented_48row_ms": null,
+      "last_scan_label": "Last scan: 212.3 KiB (217361 B) · 1.40 s (1401 ms)",
+      "last_scan_bytes_read": 217361,
+      "received_label": "Series received, not saved: 48 rows, 1/1 stations matched.",
+      "ui_reported_rows": 48,
+      "export_reference_time_utc": "2026-12-24T22:00:00Z",
+      "sidecar_window": {
+        "requested": [
+          1,
+          48
+        ],
+        "effective": [
+          1,
+          48
+        ],
+        "truncated": false
+      },
+      "sidecar_zarr_metrics": [
+        {
+          "group": "res_0p1",
+          "array_name": "dewpoint_temperature_2m_mean",
+          "variable": "dewpoint_temperature_2m",
+          "statistic": "mean"
+        }
+      ],
+      "metric_array_name": "dewpoint_temperature_2m_mean",
+      "rows": 48,
+      "expected_rows": 48,
+      "leads_complete_1_48": true,
+      "truth_checked_values": 48,
+      "truth_mismatches": 0,
+      "missing_values": 0
+    },
+    {
+      "run": 7,
+      "status": "ok",
+      "pre_query_boot_to_idle_ms": 59764.0,
+      "pre_query_csv_import_ms": 6001.7,
+      "discovery_busy_retries": 1,
+      "zarr_discovery_s": 13.05,
+      "window_set_1_48_ok": true,
+      "submit_stage_s": 15.718,
+      "submit_button_at_ms_from_t0": 17963.9,
+      "ui_discovery_to_presented_ms": 19465.856,
+      "ui_csv_to_presented_ms": 27147.163,
+      "ui_submit_click_to_presented_ms": 1501.984,
+      "internal_user_submit_to_presented_ms_list": [],
+      "internal_user_submit_to_presented_48row_ms": null,
+      "last_scan_label": "Last scan: 212.3 KiB (217361 B) · 1.44 s (1436 ms)",
+      "last_scan_bytes_read": 217361,
+      "received_label": "Series received, not saved: 48 rows, 1/1 stations matched.",
+      "ui_reported_rows": 48,
+      "export_reference_time_utc": "2026-12-24T22:00:00Z",
+      "sidecar_window": {
+        "requested": [
+          1,
+          48
+        ],
+        "effective": [
+          1,
+          48
+        ],
+        "truncated": false
+      },
+      "sidecar_zarr_metrics": [
+        {
+          "group": "res_0p1",
+          "array_name": "dewpoint_temperature_2m_mean",
+          "variable": "dewpoint_temperature_2m",
+          "statistic": "mean"
+        }
+      ],
+      "metric_array_name": "dewpoint_temperature_2m_mean",
+      "rows": 48,
+      "expected_rows": 48,
+      "leads_complete_1_48": true,
+      "truth_checked_values": 48,
+      "truth_mismatches": 0,
+      "missing_values": 0
+    },
+    {
+      "run": 8,
+      "status": "ok",
+      "pre_query_boot_to_idle_ms": 62625.2,
+      "pre_query_csv_import_ms": 5821.7,
+      "discovery_busy_retries": 1,
+      "zarr_discovery_s": 13.16,
+      "window_set_1_48_ok": true,
+      "submit_stage_s": 15.979,
+      "submit_button_at_ms_from_t0": 18167.5,
+      "ui_discovery_to_presented_ms": 19830.69,
+      "ui_csv_to_presented_ms": 27287.205,
+      "ui_submit_click_to_presented_ms": 1663.196,
+      "internal_user_submit_to_presented_ms_list": [],
+      "internal_user_submit_to_presented_48row_ms": null,
+      "last_scan_label": "Last scan: 212.3 KiB (217361 B) · 1.44 s (1435 ms)",
+      "last_scan_bytes_read": 217361,
+      "received_label": "Series received, not saved: 48 rows, 1/1 stations matched.",
+      "ui_reported_rows": 48,
+      "export_reference_time_utc": "2026-12-24T22:00:00Z",
+      "sidecar_window": {
+        "requested": [
+          1,
+          48
+        ],
+        "effective": [
+          1,
+          48
+        ],
+        "truncated": false
+      },
+      "sidecar_zarr_metrics": [
+        {
+          "group": "res_0p1",
+          "array_name": "dewpoint_temperature_2m_mean",
+          "variable": "dewpoint_temperature_2m",
+          "statistic": "mean"
+        }
+      ],
+      "metric_array_name": "dewpoint_temperature_2m_mean",
+      "rows": 48,
+      "expected_rows": 48,
+      "leads_complete_1_48": true,
+      "truth_checked_values": 48,
+      "truth_mismatches": 0,
+      "missing_values": 0
+    },
+    {
+      "run": 9,
+      "status": "ok",
+      "pre_query_boot_to_idle_ms": 65443.2,
+      "pre_query_csv_import_ms": 6068.6,
+      "discovery_busy_retries": 1,
+      "zarr_discovery_s": 13.469,
+      "window_set_1_48_ok": true,
+      "submit_stage_s": 16.305,
+      "submit_button_at_ms_from_t0": 18507.8,
+      "ui_discovery_to_presented_ms": 20025.769,
+      "ui_csv_to_presented_ms": 27814.583,
+      "ui_submit_click_to_presented_ms": 1517.981,
+      "internal_user_submit_to_presented_ms_list": [],
+      "internal_user_submit_to_presented_48row_ms": null,
+      "last_scan_label": "Last scan: 212.3 KiB (217361 B) · 1.40 s (1396 ms)",
+      "last_scan_bytes_read": 217361,
+      "received_label": "Series received, not saved: 48 rows, 1/1 stations matched.",
+      "ui_reported_rows": 48,
+      "export_reference_time_utc": "2026-12-24T22:00:00Z",
+      "sidecar_window": {
+        "requested": [
+          1,
+          48
+        ],
+        "effective": [
+          1,
+          48
+        ],
+        "truncated": false
+      },
+      "sidecar_zarr_metrics": [
+        {
+          "group": "res_0p1",
+          "array_name": "dewpoint_temperature_2m_mean",
+          "variable": "dewpoint_temperature_2m",
+          "statistic": "mean"
+        }
+      ],
+      "metric_array_name": "dewpoint_temperature_2m_mean",
+      "rows": 48,
+      "expected_rows": 48,
+      "leads_complete_1_48": true,
+      "truth_checked_values": 48,
+      "truth_mismatches": 0,
+      "missing_values": 0
+    },
+    {
+      "run": 10,
+      "status": "ok",
+      "pre_query_boot_to_idle_ms": 60496.5,
+      "pre_query_csv_import_ms": 6335.3,
+      "discovery_busy_retries": 1,
+      "zarr_discovery_s": 13.323,
+      "window_set_1_48_ok": true,
+      "submit_stage_s": 16.4,
+      "submit_button_at_ms_from_t0": 18611.7,
+      "ui_discovery_to_presented_ms": 20356.494,
+      "ui_csv_to_presented_ms": 28376.322,
+      "ui_submit_click_to_presented_ms": 1744.798,
+      "internal_user_submit_to_presented_ms_list": [],
+      "internal_user_submit_to_presented_48row_ms": null,
+      "last_scan_label": "Last scan: 212.3 KiB (217361 B) · 1.42 s (1422 ms)",
+      "last_scan_bytes_read": 217361,
+      "received_label": "Series received, not saved: 48 rows, 1/1 stations matched.",
+      "ui_reported_rows": 48,
+      "export_reference_time_utc": "2026-12-24T22:00:00Z",
+      "sidecar_window": {
+        "requested": [
+          1,
+          48
+        ],
+        "effective": [
+          1,
+          48
+        ],
+        "truncated": false
+      },
+      "sidecar_zarr_metrics": [
+        {
+          "group": "res_0p1",
+          "array_name": "dewpoint_temperature_2m_mean",
+          "variable": "dewpoint_temperature_2m",
+          "statistic": "mean"
+        }
+      ],
+      "metric_array_name": "dewpoint_temperature_2m_mean",
+      "rows": 48,
+      "expected_rows": 48,
+      "leads_complete_1_48": true,
+      "truth_checked_values": 48,
+      "truth_mismatches": 0,
+      "missing_values": 0
+    },
+    {
+      "run": 11,
+      "status": "ok",
+      "pre_query_boot_to_idle_ms": 69254.4,
+      "pre_query_csv_import_ms": 5842.3,
+      "discovery_busy_retries": 1,
+      "zarr_discovery_s": 13.372,
+      "window_set_1_48_ok": true,
+      "submit_stage_s": 16.124,
+      "submit_button_at_ms_from_t0": 18377.0,
+      "ui_discovery_to_presented_ms": 19947.438,
+      "ui_csv_to_presented_ms": 27380.832,
+      "ui_submit_click_to_presented_ms": 1570.403,
+      "internal_user_submit_to_presented_ms_list": [],
+      "internal_user_submit_to_presented_48row_ms": null,
+      "last_scan_label": "Last scan: 212.3 KiB (217361 B) · 1.40 s (1401 ms)",
+      "last_scan_bytes_read": 217361,
+      "received_label": "Series received, not saved: 48 rows, 1/1 stations matched.",
+      "ui_reported_rows": 48,
+      "export_reference_time_utc": "2026-12-24T22:00:00Z",
+      "sidecar_window": {
+        "requested": [
+          1,
+          48
+        ],
+        "effective": [
+          1,
+          48
+        ],
+        "truncated": false
+      },
+      "sidecar_zarr_metrics": [
+        {
+          "group": "res_0p1",
+          "array_name": "dewpoint_temperature_2m_mean",
+          "variable": "dewpoint_temperature_2m",
+          "statistic": "mean"
+        }
+      ],
+      "metric_array_name": "dewpoint_temperature_2m_mean",
+      "rows": 48,
+      "expected_rows": 48,
+      "leads_complete_1_48": true,
+      "truth_checked_values": 48,
+      "truth_mismatches": 0,
+      "missing_values": 0
+    },
+    {
+      "run": 12,
+      "status": "ok",
+      "pre_query_boot_to_idle_ms": 62084.7,
+      "pre_query_csv_import_ms": 5846.9,
+      "discovery_busy_retries": 1,
+      "zarr_discovery_s": 14.468,
+      "window_set_1_48_ok": true,
+      "submit_stage_s": 17.165,
+      "submit_button_at_ms_from_t0": 19368.2,
+      "ui_discovery_to_presented_ms": 27110.701,
+      "ui_csv_to_presented_ms": 34555.572,
+      "ui_submit_click_to_presented_ms": 7742.47,
+      "internal_user_submit_to_presented_ms_list": [],
+      "internal_user_submit_to_presented_48row_ms": null,
+      "last_scan_label": "Last scan: 212.3 KiB (217361 B) · 7.54 s (7541 ms)",
+      "last_scan_bytes_read": 217361,
+      "received_label": "Series received, not saved: 48 rows, 1/1 stations matched.",
+      "ui_reported_rows": 48,
+      "export_reference_time_utc": "2026-12-24T22:00:00Z",
+      "sidecar_window": {
+        "requested": [
+          1,
+          48
+        ],
+        "effective": [
+          1,
+          48
+        ],
+        "truncated": false
+      },
+      "sidecar_zarr_metrics": [
+        {
+          "group": "res_0p1",
+          "array_name": "dewpoint_temperature_2m_mean",
+          "variable": "dewpoint_temperature_2m",
+          "statistic": "mean"
+        }
+      ],
+      "metric_array_name": "dewpoint_temperature_2m_mean",
+      "rows": 48,
+      "expected_rows": 48,
+      "leads_complete_1_48": true,
+      "truth_checked_values": 48,
+      "truth_mismatches": 0,
+      "missing_values": 0
+    },
+    {
+      "run": 13,
+      "status": "ok",
+      "pre_query_boot_to_idle_ms": 70446.6,
+      "pre_query_csv_import_ms": 5853.2,
+      "discovery_busy_retries": 1,
+      "zarr_discovery_s": 12.861,
+      "window_set_1_48_ok": true,
+      "submit_stage_s": 15.724,
+      "submit_button_at_ms_from_t0": 17883.6,
+      "ui_discovery_to_presented_ms": 19727.794,
+      "ui_csv_to_presented_ms": 27194.743,
+      "ui_submit_click_to_presented_ms": 1844.155,
+      "internal_user_submit_to_presented_ms_list": [],
+      "internal_user_submit_to_presented_48row_ms": null,
+      "last_scan_label": "Last scan: 212.3 KiB (217361 B) · 1.52 s (1523 ms)",
+      "last_scan_bytes_read": 217361,
+      "received_label": "Series received, not saved: 48 rows, 1/1 stations matched.",
+      "ui_reported_rows": 48,
+      "export_reference_time_utc": "2026-12-24T22:00:00Z",
+      "sidecar_window": {
+        "requested": [
+          1,
+          48
+        ],
+        "effective": [
+          1,
+          48
+        ],
+        "truncated": false
+      },
+      "sidecar_zarr_metrics": [
+        {
+          "group": "res_0p1",
+          "array_name": "dewpoint_temperature_2m_mean",
+          "variable": "dewpoint_temperature_2m",
+          "statistic": "mean"
+        }
+      ],
+      "metric_array_name": "dewpoint_temperature_2m_mean",
+      "rows": 48,
+      "expected_rows": 48,
+      "leads_complete_1_48": true,
+      "truth_checked_values": 48,
+      "truth_mismatches": 0,
+      "missing_values": 0
+    },
+    {
+      "run": 14,
+      "status": "ok",
+      "pre_query_boot_to_idle_ms": 65685.9,
+      "pre_query_csv_import_ms": 5881.0,
+      "discovery_busy_retries": 1,
+      "zarr_discovery_s": 28.145,
+      "window_set_1_48_ok": true,
+      "submit_stage_s": 31.251,
+      "submit_button_at_ms_from_t0": 33411.2,
+      "ui_discovery_to_presented_ms": 35332.713,
+      "ui_csv_to_presented_ms": 42928.536,
+      "ui_submit_click_to_presented_ms": 1921.553,
+      "internal_user_submit_to_presented_ms_list": [],
+      "internal_user_submit_to_presented_48row_ms": null,
+      "last_scan_label": "Last scan: 212.3 KiB (217361 B) · 1.69 s (1691 ms)",
+      "last_scan_bytes_read": 217361,
+      "received_label": "Series received, not saved: 48 rows, 1/1 stations matched.",
+      "ui_reported_rows": 48,
+      "export_reference_time_utc": "2026-12-24T22:00:00Z",
+      "sidecar_window": {
+        "requested": [
+          1,
+          48
+        ],
+        "effective": [
+          1,
+          48
+        ],
+        "truncated": false
+      },
+      "sidecar_zarr_metrics": [
+        {
+          "group": "res_0p1",
+          "array_name": "dewpoint_temperature_2m_mean",
+          "variable": "dewpoint_temperature_2m",
+          "statistic": "mean"
+        }
+      ],
+      "metric_array_name": "dewpoint_temperature_2m_mean",
+      "rows": 48,
+      "expected_rows": 48,
+      "leads_complete_1_48": true,
+      "truth_checked_values": 48,
+      "truth_mismatches": 0,
+      "missing_values": 0
+    },
+    {
+      "run": 15,
+      "status": "ok",
+      "pre_query_boot_to_idle_ms": 66603.3,
+      "pre_query_csv_import_ms": 6258.2,
+      "discovery_busy_retries": 1,
+      "zarr_discovery_s": 13.974,
+      "window_set_1_48_ok": true,
+      "submit_stage_s": 16.75,
+      "submit_button_at_ms_from_t0": 18941.6,
+      "ui_discovery_to_presented_ms": 20816.197,
+      "ui_csv_to_presented_ms": 28849.304,
+      "ui_submit_click_to_presented_ms": 1874.552,
+      "internal_user_submit_to_presented_ms_list": [],
+      "internal_user_submit_to_presented_48row_ms": null,
+      "last_scan_label": "Last scan: 212.3 KiB (217361 B) · 1.68 s (1684 ms)",
+      "last_scan_bytes_read": 217361,
+      "received_label": "Series received, not saved: 48 rows, 1/1 stations matched.",
+      "ui_reported_rows": 48,
+      "export_reference_time_utc": "2026-12-24T22:00:00Z",
+      "sidecar_window": {
+        "requested": [
+          1,
+          48
+        ],
+        "effective": [
+          1,
+          48
+        ],
+        "truncated": false
+      },
+      "sidecar_zarr_metrics": [
+        {
+          "group": "res_0p1",
+          "array_name": "dewpoint_temperature_2m_mean",
+          "variable": "dewpoint_temperature_2m",
+          "statistic": "mean"
+        }
+      ],
+      "metric_array_name": "dewpoint_temperature_2m_mean",
+      "rows": 48,
+      "expected_rows": 48,
+      "leads_complete_1_48": true,
+      "truth_checked_values": 48,
+      "truth_mismatches": 0,
+      "missing_values": 0
+    },
+    {
+      "run": 16,
+      "status": "ok",
+      "pre_query_boot_to_idle_ms": 67185.0,
+      "pre_query_csv_import_ms": 6196.8,
+      "discovery_busy_retries": 1,
+      "zarr_discovery_s": 13.407,
+      "window_set_1_48_ok": true,
+      "submit_stage_s": 16.383,
+      "submit_button_at_ms_from_t0": 18710.3,
+      "ui_discovery_to_presented_ms": 20354.011,
+      "ui_csv_to_presented_ms": 28301.28,
+      "ui_submit_click_to_presented_ms": 1643.722,
+      "internal_user_submit_to_presented_ms_list": [],
+      "internal_user_submit_to_presented_48row_ms": null,
+      "last_scan_label": "Last scan: 212.3 KiB (217361 B) · 1.44 s (1444 ms)",
+      "last_scan_bytes_read": 217361,
+      "received_label": "Series received, not saved: 48 rows, 1/1 stations matched.",
+      "ui_reported_rows": 48,
+      "export_reference_time_utc": "2026-12-24T22:00:00Z",
+      "sidecar_window": {
+        "requested": [
+          1,
+          48
+        ],
+        "effective": [
+          1,
+          48
+        ],
+        "truncated": false
+      },
+      "sidecar_zarr_metrics": [
+        {
+          "group": "res_0p1",
+          "array_name": "dewpoint_temperature_2m_mean",
+          "variable": "dewpoint_temperature_2m",
+          "statistic": "mean"
+        }
+      ],
+      "metric_array_name": "dewpoint_temperature_2m_mean",
+      "rows": 48,
+      "expected_rows": 48,
+      "leads_complete_1_48": true,
+      "truth_checked_values": 48,
+      "truth_mismatches": 0,
+      "missing_values": 0
+    },
+    {
+      "run": 17,
+      "status": "ok",
+      "pre_query_boot_to_idle_ms": 65086.2,
+      "pre_query_csv_import_ms": 6410.3,
+      "discovery_busy_retries": 1,
+      "zarr_discovery_s": 12.818,
+      "window_set_1_48_ok": true,
+      "submit_stage_s": 15.94,
+      "submit_button_at_ms_from_t0": 18349.1,
+      "ui_discovery_to_presented_ms": 20163.366,
+      "ui_csv_to_presented_ms": 28307.48,
+      "ui_submit_click_to_presented_ms": 1814.235,
+      "internal_user_submit_to_presented_ms_list": [],
+      "internal_user_submit_to_presented_48row_ms": null,
+      "last_scan_label": "Last scan: 212.3 KiB (217361 B) · 1.41 s (1410 ms)",
+      "last_scan_bytes_read": 217361,
+      "received_label": "Series received, not saved: 48 rows, 1/1 stations matched.",
+      "ui_reported_rows": 48,
+      "export_reference_time_utc": "2026-12-24T22:00:00Z",
+      "sidecar_window": {
+        "requested": [
+          1,
+          48
+        ],
+        "effective": [
+          1,
+          48
+        ],
+        "truncated": false
+      },
+      "sidecar_zarr_metrics": [
+        {
+          "group": "res_0p1",
+          "array_name": "dewpoint_temperature_2m_mean",
+          "variable": "dewpoint_temperature_2m",
+          "statistic": "mean"
+        }
+      ],
+      "metric_array_name": "dewpoint_temperature_2m_mean",
+      "rows": 48,
+      "expected_rows": 48,
+      "leads_complete_1_48": true,
+      "truth_checked_values": 48,
+      "truth_mismatches": 0,
+      "missing_values": 0
+    },
+    {
+      "run": 18,
+      "status": "ok",
+      "pre_query_boot_to_idle_ms": 65306.2,
+      "pre_query_csv_import_ms": 6089.8,
+      "discovery_busy_retries": 1,
+      "zarr_discovery_s": 12.816,
+      "window_set_1_48_ok": true,
+      "submit_stage_s": 15.775,
+      "submit_button_at_ms_from_t0": 17995.7,
+      "ui_discovery_to_presented_ms": 19712.752,
+      "ui_csv_to_presented_ms": 27381.736,
+      "ui_submit_click_to_presented_ms": 1717.074,
+      "internal_user_submit_to_presented_ms_list": [],
+      "internal_user_submit_to_presented_48row_ms": null,
+      "last_scan_label": "Last scan: 212.3 KiB (217361 B) · 1.39 s (1392 ms)",
+      "last_scan_bytes_read": 217361,
+      "received_label": "Series received, not saved: 48 rows, 1/1 stations matched.",
+      "ui_reported_rows": 48,
+      "export_reference_time_utc": "2026-12-24T22:00:00Z",
+      "sidecar_window": {
+        "requested": [
+          1,
+          48
+        ],
+        "effective": [
+          1,
+          48
+        ],
+        "truncated": false
+      },
+      "sidecar_zarr_metrics": [
+        {
+          "group": "res_0p1",
+          "array_name": "dewpoint_temperature_2m_mean",
+          "variable": "dewpoint_temperature_2m",
+          "statistic": "mean"
+        }
+      ],
+      "metric_array_name": "dewpoint_temperature_2m_mean",
+      "rows": 48,
+      "expected_rows": 48,
+      "leads_complete_1_48": true,
+      "truth_checked_values": 48,
+      "truth_mismatches": 0,
+      "missing_values": 0
+    },
+    {
+      "run": 19,
+      "status": "ok",
+      "pre_query_boot_to_idle_ms": 64706.4,
+      "pre_query_csv_import_ms": 6215.9,
+      "discovery_busy_retries": 1,
+      "zarr_discovery_s": 12.877,
+      "window_set_1_48_ok": true,
+      "submit_stage_s": 16.015,
+      "submit_button_at_ms_from_t0": 18407.8,
+      "ui_discovery_to_presented_ms": 20190.422,
+      "ui_csv_to_presented_ms": 28110.449,
+      "ui_submit_click_to_presented_ms": 1782.67,
+      "internal_user_submit_to_presented_ms_list": [],
+      "internal_user_submit_to_presented_48row_ms": null,
+      "last_scan_label": "Last scan: 212.3 KiB (217361 B) · 1.45 s (1448 ms)",
+      "last_scan_bytes_read": 217361,
+      "received_label": "Series received, not saved: 48 rows, 1/1 stations matched.",
+      "ui_reported_rows": 48,
+      "export_reference_time_utc": "2026-12-24T22:00:00Z",
+      "sidecar_window": {
+        "requested": [
+          1,
+          48
+        ],
+        "effective": [
+          1,
+          48
+        ],
+        "truncated": false
+      },
+      "sidecar_zarr_metrics": [
+        {
+          "group": "res_0p1",
+          "array_name": "dewpoint_temperature_2m_mean",
+          "variable": "dewpoint_temperature_2m",
+          "statistic": "mean"
+        }
+      ],
+      "metric_array_name": "dewpoint_temperature_2m_mean",
+      "rows": 48,
+      "expected_rows": 48,
+      "leads_complete_1_48": true,
+      "truth_checked_values": 48,
+      "truth_mismatches": 0,
+      "missing_values": 0
+    },
+    {
+      "run": 20,
+      "status": "ok",
+      "pre_query_boot_to_idle_ms": 66537.5,
+      "pre_query_csv_import_ms": 6127.8,
+      "discovery_busy_retries": 1,
+      "zarr_discovery_s": 14.405,
+      "window_set_1_48_ok": true,
+      "submit_stage_s": 17.201,
+      "submit_button_at_ms_from_t0": 19550.4,
+      "ui_discovery_to_presented_ms": 21545.018,
+      "ui_csv_to_presented_ms": 29416.723,
+      "ui_submit_click_to_presented_ms": 1994.627,
+      "internal_user_submit_to_presented_ms_list": [],
+      "internal_user_submit_to_presented_48row_ms": null,
+      "last_scan_label": "Last scan: 212.3 KiB (217361 B) · 1.80 s (1796 ms)",
+      "last_scan_bytes_read": 217361,
+      "received_label": "Series received, not saved: 48 rows, 1/1 stations matched.",
+      "ui_reported_rows": 48,
+      "export_reference_time_utc": "2026-12-24T22:00:00Z",
+      "sidecar_window": {
+        "requested": [
+          1,
+          48
+        ],
+        "effective": [
+          1,
+          48
+        ],
+        "truncated": false
+      },
+      "sidecar_zarr_metrics": [
+        {
+          "group": "res_0p1",
+          "array_name": "dewpoint_temperature_2m_mean",
+          "variable": "dewpoint_temperature_2m",
+          "statistic": "mean"
+        }
+      ],
+      "metric_array_name": "dewpoint_temperature_2m_mean",
+      "rows": 48,
+      "expected_rows": 48,
+      "leads_complete_1_48": true,
+      "truth_checked_values": 48,
+      "truth_mismatches": 0,
+      "missing_values": 0
+    }
+  ]
+}

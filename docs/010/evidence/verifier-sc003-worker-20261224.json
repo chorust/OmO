@@ -1,0 +1,57 @@
+{
+  "scope": "profiles",
+  "reference_check": {
+    "status": "ok",
+    "station_temperature_positions": 18000,
+    "anchor_temperature_positions": 360,
+    "anchor_wind_positions": 48,
+    "bbox_positions": 6461
+  },
+  "series_profiles": [],
+  "sc003_first_profiles": [
+    {
+      "file": "docs/010/evidence/sc003-first-worker-20261224.jsonl",
+      "station_count": 1,
+      "window": [
+        1,
+        48
+      ],
+      "attempts": 20,
+      "successes": 20,
+      "failures": 0,
+      "success_ratio_percent": 100.0,
+      "success_at_least_95": true,
+      "retries_total": 0,
+      "truth_checked_expected": 48,
+      "truth_mismatches_total": 0,
+      "missing_values_expected": 0,
+      "truth_ok": true,
+      "median_series_ms": 5578.847,
+      "p95_series_ms": 6017.781,
+      "median_e2e_ms": 5578.847,
+      "p95_e2e_ms": 6017.781,
+      "max_download_bytes": 211044,
+      "download_limit_bytes": 300000,
+      "downloads_within_limit": true,
+      "sc002_series_median_target_ms": 2000,
+      "sc002_worker_series_met": false,
+      "sc002_worker_e2e_met": false,
+      "sc003_first_median_target_ms": 6000,
+      "sc003_first_met": true,
+      "failing_samples": []
+    }
+  ],
+  "map_profiles": [],
+  "ui_map_sc004": null,
+  "live_product_checks": null,
+  "ui_monotonic_timing": null,
+  "all_series_truth_ok": true,
+  "all_map_truth_ok": true,
+  "all_sc002_worker_series_met": true,
+  "all_sc003_first_met": true,
+  "any_sc004_worker_met": false,
+  "any_sc003_map_reuse_met": false,
+  "all_live_product_checks_pass": true,
+  "timing_sanitized": true,
+  "all_sc002_worker_map_met": true
+}

@@ -4,6 +4,7 @@
 
 use std::rc::Rc;
 
+use arrow::array::Array;
 use arrow::util::display::array_value_to_string;
 use nsh_base::{DataTableColumn, DataTableRange, DataTableRows, DataTableSort, data_table};
 use nsh_core::prelude::*;
@@ -40,7 +41,11 @@ fn decode_page(page: ResultPage) -> DecodedPage {
         for batch in &page.batches {
             let array = batch.column(column_index);
             for row in 0..batch.num_rows() {
-                let value = array_value_to_string(array.as_ref(), row).unwrap_or_default();
+                let value = if field.name() == "value" && array.is_null(row) {
+                    "MISSING (null)".to_owned()
+                } else {
+                    array_value_to_string(array.as_ref(), row).unwrap_or_default()
+                };
                 display_values.push(value);
             }
         }
@@ -102,9 +107,54 @@ fn format_page_status(start_row: u64, row_count: u64, reference: Option<&ResultR
     }
 }
 
+fn format_zarr_metadata(
+    details: &omo_protocol::series::ZarrResultDetails,
+    run_time: &str,
+) -> String {
+    let metrics = details
+        .metric_units
+        .iter()
+        .map(|unit| {
+            let conversion = unit
+                .conversion
+                .as_ref()
+                .map(|value| format!(" ({value})"))
+                .unwrap_or_default();
+            let label = details
+                .metrics
+                .iter()
+                .find(|metric| metric.array_name == unit.array_name)
+                .map(|metric| {
+                    format!(
+                        "{} / {} [{}]",
+                        metric.variable,
+                        unit.array_name,
+                        format!("{:?}", metric.statistic).to_ascii_lowercase()
+                    )
+                })
+                .unwrap_or_else(|| unit.array_name.clone());
+            format!(
+                "{label}: {} → {}{conversion}",
+                unit.source_unit, unit.display_unit
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    let skipped = if details.skipped.is_empty() {
+        String::new()
+    } else {
+        format!("; skipped: {}", details.skipped.join(", "))
+    };
+    format!(
+        "Zarr initialization UTC {run_time} · manifest {} · metrics: {metrics}{skipped}",
+        details.manifest_id.as_deref().unwrap_or("unknown")
+    )
+}
+
 pub(crate) fn panel(
     result: Signal<Option<ResultRef>>,
     stale_result: Signal<Option<String>>,
+    zarr_metadata: Memo<Option<(omo_protocol::series::ZarrResultDetails, String)>>,
     on_sort: Rc<dyn Fn(Option<DataTableSort>)>,
 ) -> impl IntoElement {
     let rows = signal(DataTableRows::new(0));
@@ -218,6 +268,12 @@ pub(crate) fn panel(
                 .child(text(move || stale_result.get().unwrap_or_default()).app_class("max-w-[35%] truncate text-[10px] text-[#9b623a] dark:text-[#d4ad7f]"))
                 .child(text(move || page_status.get()).app_class("text-xs text-[#7d877f] dark:text-[#9ba69e]")),
         )
+        .child(text(move || {
+            zarr_metadata
+                .get()
+                .map(|(details, run_time)| format_zarr_metadata(&details, &run_time))
+                .unwrap_or_default()
+        }).app_class("max-h-16 shrink-0 overflow-y-auto border-b border-[#e0ddd3] px-4 py-2 text-[10px] leading-4 text-[#6b786f] dark:border-[#343b36] dark:text-[#a4ada6]"))
         .child(
             view()
                 .app_class("min-h-0 flex-1")
@@ -256,7 +312,14 @@ mod tests {
 
     use omo_protocol::result_ref::{ResultLimits, ResultRef};
 
-    use super::{DecodedPage, columns_of, format_page_status, truncation_label};
+    use super::{
+        DecodedPage, ResultPage, columns_of, format_page_status, format_zarr_metadata,
+        truncation_label,
+    };
+    use arrow::array::{ArrayRef, Float64Array, StringArray};
+    use arrow::datatypes::{DataType, Field, Schema};
+    use arrow::record_batch::RecordBatch;
+    use std::sync::Arc;
 
     fn sample_ref(truncated: bool) -> ResultRef {
         ResultRef {
@@ -271,6 +334,31 @@ mod tests {
                 bytes: 268_435_456,
             },
         }
+    }
+
+    #[test]
+    fn confirmed_null_values_are_distinct_from_numeric_values() {
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("value", DataType::Float64, true),
+            Field::new("variable", DataType::Utf8, false),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(Float64Array::from(vec![Some(1.5), None])) as ArrayRef,
+                Arc::new(StringArray::from(vec!["temperature_2m", "temperature_2m"])) as ArrayRef,
+            ],
+        )
+        .unwrap();
+        let page = super::decode_page(ResultPage {
+            start_row: 0,
+            rows: 2,
+            batches: vec![batch],
+        });
+        assert_eq!(
+            page.columns[0].1,
+            vec!["1.5".to_owned(), "MISSING (null)".to_owned()]
+        );
     }
 
     #[test]
@@ -306,5 +394,88 @@ mod tests {
             !format_page_status(0, 500, Some(&full_ref)).contains("truncated"),
             "non-truncated results must not be labelled truncated"
         );
+    }
+
+    #[test]
+    fn station_table_preserves_metric_grid_and_utc_provenance() {
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("station_id", DataType::Utf8, false),
+            Field::new("variable", DataType::Utf8, false),
+            Field::new("statistic", DataType::Utf8, false),
+            Field::new("grid_lat", DataType::Float64, true),
+            Field::new("grid_lon", DataType::Float64, true),
+            Field::new("valid_time_utc", DataType::Utf8, false),
+            Field::new("value", DataType::Float64, true),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(StringArray::from(vec!["S1"])) as ArrayRef,
+                Arc::new(StringArray::from(vec!["temperature_2m"])) as ArrayRef,
+                Arc::new(StringArray::from(vec!["mean"])) as ArrayRef,
+                Arc::new(Float64Array::from(vec![Some(31.5)])) as ArrayRef,
+                Arc::new(Float64Array::from(vec![Some(111.2)])) as ArrayRef,
+                Arc::new(StringArray::from(vec!["2026-01-02T01:00:00Z"])) as ArrayRef,
+                Arc::new(Float64Array::from(vec![Some(273.15)])) as ArrayRef,
+            ],
+        )
+        .unwrap();
+        let page = super::decode_page(ResultPage {
+            start_row: 0,
+            rows: 1,
+            batches: vec![batch],
+        });
+
+        assert_eq!(
+            page.columns
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "station_id",
+                "variable",
+                "statistic",
+                "grid_lat",
+                "grid_lon",
+                "valid_time_utc",
+                "value",
+            ]
+        );
+        assert_eq!(page.columns[3].1[0], "31.5");
+        assert_eq!(page.columns[4].1[0], "111.2");
+        assert_eq!(page.columns[5].1[0], "2026-01-02T01:00:00Z");
+    }
+
+    #[test]
+    fn zarr_table_metadata_shows_initialization_units_and_skipped_metrics() {
+        use omo_protocol::series::{ZarrMetricUnit, ZarrResultDetails};
+        use omo_protocol::zarr::{ZarrGroup, ZarrMetric, ZarrStatistic};
+
+        let details = ZarrResultDetails {
+            run_ref: None,
+            selection_id: None,
+            metrics: vec![ZarrMetric {
+                group: ZarrGroup::Res0p1,
+                array_name: "temperature_2m".into(),
+                variable: "temperature_2m".into(),
+                statistic: ZarrStatistic::Mean,
+            }],
+            metric_units: vec![ZarrMetricUnit {
+                array_name: "temperature_2m".into(),
+                source_unit: "K".into(),
+                display_unit: "°C".into(),
+                conversion: Some("Kelvin to Celsius".into()),
+            }],
+            manifest_id: Some("manifest-1".into()),
+            skipped: vec!["wind_speed_100m".into()],
+        };
+
+        let metadata = format_zarr_metadata(&details, "2026-01-02T00:00:00Z");
+        assert!(metadata.contains("initialization UTC 2026-01-02T00:00:00Z"));
+        assert!(metadata.contains("manifest-1"));
+        assert!(
+            metadata.contains("temperature_2m / temperature_2m [mean]: K → °C (Kelvin to Celsius)")
+        );
+        assert!(metadata.contains("skipped: wind_speed_100m"));
     }
 }

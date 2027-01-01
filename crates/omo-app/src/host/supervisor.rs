@@ -201,6 +201,10 @@ pub trait WorkerProcess: Send {
     fn send(&mut self, request: Envelope<Value>) -> Result<(), String>;
     fn poll(&mut self) -> Result<WorkerPoll, String>;
     fn kill(&mut self) -> Result<(), String>;
+    /// Notification fired when new stdout frames (or EOF) are ready to poll immediately.
+    fn event_notify(&self) -> Option<Arc<tokio::sync::Notify>> {
+        None
+    }
 }
 
 pub trait WorkerFactory: Send + 'static {
@@ -237,6 +241,12 @@ struct ActiveCancel {
 struct ActiveRequest {
     job_id: u64,
     request_id: u64,
+}
+
+fn active_target(requests: &[ActiveRequest], job_id: u64, request_id: u64) -> bool {
+    requests
+        .iter()
+        .any(|request| request.job_id == job_id && request.request_id == request_id)
 }
 
 const STDERR_RING_CAPACITY: usize = 64 * 1024;
@@ -397,6 +407,14 @@ async fn supervisor_loop<F: WorkerFactory>(
     let mut active_requests: Vec<ActiveRequest> = Vec::new();
 
     loop {
+        let worker_notify = worker.event_notify();
+        let notified = async move {
+            match worker_notify {
+                Some(notify) => notify.notified().await,
+                None => std::future::pending::<()>().await,
+            }
+        };
+        tokio::pin!(notified);
         tokio::select! {
             command = commands.recv() => {
                 match command {
@@ -434,6 +452,9 @@ async fn supervisor_loop<F: WorkerFactory>(
                         }
                     }
                     Some(SupervisorCommand::Cancel { job_id, target_request_id }) => {
+                        if !active_target(&active_requests, job_id, target_request_id) {
+                            continue;
+                        }
                         let mut controller = crate::host::cancel::CancelController::new(Duration::from_secs(10));
                         let interrupt_id = next_request_id;
                         next_request_id = next_request_id.saturating_add(1);
@@ -483,7 +504,10 @@ async fn supervisor_loop<F: WorkerFactory>(
                     }
                 }
             }
-            _ = tick.tick() => {
+            _ = &mut notified => {}
+            _ = tick.tick() => {}
+        }
+
                 match worker.poll() {
                     Ok(mut poll) => {
                         append_stderr(&stderr_ring, &poll.stderr);
@@ -626,8 +650,6 @@ async fn supervisor_loop<F: WorkerFactory>(
                         "worker heartbeat timeout",
                     );
                 }
-            }
-        }
     }
 }
 

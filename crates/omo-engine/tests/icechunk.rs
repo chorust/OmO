@@ -333,17 +333,9 @@ fn offline_icechunk_series_assembly_enforces_c10_schema_distance_and_snapshot_st
         },
     ];
 
-    let out = assemble_icechunk_series(
-        &stations,
-        &raw,
-        "temperature_2m",
-        20_000.0,
-        "",
-        "",
-        None,
-        1,
-    )
-    .unwrap();
+    let out =
+        assemble_icechunk_series(&stations, &raw, "temperature_2m", 20_000.0, "", "", None, 1)
+            .unwrap();
     assert_eq!(out.resolved_repo_uri, "https://example.test/gfs.icechunk");
     assert_eq!(out.resolved_snapshot_id, "SNAP01");
     assert_eq!(
@@ -351,13 +343,19 @@ fn offline_icechunk_series_assembly_enforces_c10_schema_distance_and_snapshot_st
         vec!["2025-01-01T00:00:00Z", "2025-01-01T01:00:00Z"]
     );
     assert_eq!(out.plan_output.rows.len(), 2);
-    assert_eq!(out.plan_output.rows[0].valid_time_utc, "2025-01-01T00:00:00Z");
+    assert_eq!(
+        out.plan_output.rows[0].valid_time_utc,
+        "2025-01-01T00:00:00Z"
+    );
     assert_eq!(out.plan_output.rows[0].value, Some(26.875));
     assert_eq!(
         out.plan_output.rows[0].object_version.as_deref(),
         Some("SNAP01")
     );
-    assert_eq!(out.plan_output.rows[1].valid_time_utc, "2025-01-01T01:00:00Z");
+    assert_eq!(
+        out.plan_output.rows[1].valid_time_utc,
+        "2025-01-01T01:00:00Z"
+    );
     assert_eq!(out.plan_output.rows[1].value, None);
 
     let status_of = |id: &str| {
@@ -885,16 +883,17 @@ fn synthetic_valid_times_uses_declared_lead_steps_and_defaults_to_uniform_hourly
             step_h: 3,
         },
     ];
-    let gfs_times = synthetic_icechunk_valid_times(
-        "2025-01-01T00:00:00Z",
-        0,
-        384,
-        &gfs_steps,
-        None,
-    );
+    let gfs_times =
+        synthetic_icechunk_valid_times("2025-01-01T00:00:00Z", 0, 384, &gfs_steps, None);
     assert_eq!(gfs_times.len(), 209);
-    assert_eq!(gfs_times.first().map(String::as_str), Some("2025-01-01T00:00:00Z"));
-    assert_eq!(gfs_times.last().map(String::as_str), Some("2025-01-17T00:00:00Z"));
+    assert_eq!(
+        gfs_times.first().map(String::as_str),
+        Some("2025-01-01T00:00:00Z")
+    );
+    assert_eq!(
+        gfs_times.last().map(String::as_str),
+        Some("2025-01-17T00:00:00Z")
+    );
 
     // Without lead_steps, does NOT hardcode GFS's 120h cutover: emits uniform 1h steps.
     let uniform = synthetic_icechunk_valid_times("2025-01-01T00:00:00Z", 1, 130, &[], None);

@@ -125,8 +125,134 @@ pub enum TileScheme {
     Wmts,
 }
 
+/// Fixed selector for one native WeatherNext Zarr array and forecast lead.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ZarrStatisticsSelector {
+    pub kind: String,
+    pub group: crate::zarr::ZarrGroup,
+    pub reference_time_utc: String,
+    pub lead_h: u32,
+    pub run_ref: crate::zarr::RunRef,
+}
+
+impl ZarrStatisticsSelector {
+    pub fn validate(&self, array_name: &str) -> Result<(), String> {
+        if self.kind != "wn3_statistics" {
+            return Err("native Zarr selector kind must be `wn3_statistics`".into());
+        }
+        if self.run_ref.0.trim().is_empty() {
+            return Err("native Zarr selector run_ref must not be empty".into());
+        }
+        let timestamp =
+            crate::utc::parse_utc_rfc3339(&self.reference_time_utc).filter(|timestamp| {
+                self.reference_time_utc.ends_with('Z')
+                    && crate::utc::format_utc_rfc3339(timestamp.to_owned())
+                        == self.reference_time_utc
+            });
+        if timestamp.is_none() {
+            return Err("native Zarr selector reference_time_utc must be canonical UTC".into());
+        }
+        if array_name.trim() != array_name
+            || array_name.contains('/')
+            || array_name.bytes().any(|byte| byte.is_ascii_control())
+        {
+            return Err("native Zarr array name must be a non-empty root array name".into());
+        }
+        let statistic = [
+            ("_mean", crate::zarr::ZarrStatistic::Mean),
+            ("_p10", crate::zarr::ZarrStatistic::P10),
+            ("_p25", crate::zarr::ZarrStatistic::P25),
+            ("_p50", crate::zarr::ZarrStatistic::P50),
+            ("_p75", crate::zarr::ZarrStatistic::P75),
+            ("_p90", crate::zarr::ZarrStatistic::P90),
+        ]
+        .iter()
+        .find_map(|(suffix, statistic)| {
+            array_name
+                .strip_suffix(suffix)
+                .filter(|variable| !variable.is_empty())
+                .map(|_| *statistic)
+        })
+        .ok_or_else(|| "native Zarr array name must end in a supported statistic".to_owned())?;
+        crate::zarr::ZarrSelection {
+            group: self.group,
+            metrics: vec![crate::zarr::ZarrMetric {
+                group: self.group,
+                array_name: array_name.to_owned(),
+                variable: array_name
+                    .rsplit_once('_')
+                    .map(|(variable, _)| variable)
+                    .unwrap_or_default()
+                    .to_owned(),
+                statistic,
+            }],
+            window: crate::zarr::ZarrLeadWindow {
+                start_h: self.lead_h,
+                end_h: self.lead_h,
+            },
+        }
+        .validate(self.lead_h)
+        .map_err(|error| format!("invalid native Zarr selector: {error}"))
+    }
+}
+
+fn contains_authentication_field(value: &Value) -> bool {
+    match value {
+        Value::Object(object) => object.iter().any(|(key, value)| {
+            let key = key.to_ascii_lowercase();
+            key.contains("auth")
+                || key.contains("token")
+                || key.contains("credential")
+                || contains_authentication_field(value)
+        }),
+        Value::Array(values) => values.iter().any(contains_authentication_field),
+        _ => false,
+    }
+}
+
+fn validate_icechunk_zarr_chunk(store_url: &str, selector: &Value) -> Result<(), String> {
+    let object = selector
+        .as_object()
+        .ok_or_else(|| "Icechunk ZarrChunk selector must be a JSON object".to_owned())?;
+    if contains_authentication_field(selector) {
+        return Err("ZarrChunk selectors must not contain authentication fields".into());
+    }
+    if store_url.starts_with("https://") {
+        return crate::series::validate_anonymous_https_url(store_url, "ZarrChunk store_url");
+    }
+    if store_url.contains("://")
+        || store_url
+            .bytes()
+            .any(|byte| byte.is_ascii_control() || byte.is_ascii_whitespace())
+    {
+        return Err(
+            "ZarrChunk store_url must be an HTTPS Icechunk repository or STAC collection id".into(),
+        );
+    }
+    let catalog_url = object
+        .get("catalog_url")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "STAC ZarrChunk selector requires catalog_url".to_owned())?;
+    crate::series::validate_anonymous_https_url(catalog_url, "ZarrChunk selector.catalog_url")?;
+    let collection_id = object
+        .get("collection_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "STAC ZarrChunk selector requires collection_id".to_owned())?;
+    if collection_id != store_url
+        || collection_id.trim().is_empty()
+        || collection_id.contains("://")
+        || collection_id
+            .bytes()
+            .any(|byte| byte.is_ascii_control() || byte.is_ascii_whitespace())
+    {
+        return Err("selector.collection_id must match the non-empty safe store_url id".into());
+    }
+    Ok(())
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DataSourceSpec {
     OmField {
         entry_id: String,
@@ -201,10 +327,20 @@ impl DataSourceSpec {
             Self::ZarrChunk {
                 store_url,
                 variable,
-                ..
+                selector,
             } => {
                 require_nonempty(store_url, "ZarrChunk store_url")?;
                 require_nonempty(variable, "ZarrChunk variable")?;
+                if store_url == crate::zarr::ZARR_STATISTICS_ROOT {
+                    let native: ZarrStatisticsSelector = serde_json::from_value(selector.clone())
+                        .map_err(|_| {
+                        "fixed WeatherNext Zarr source requires a valid wn3_statistics selector"
+                            .to_owned()
+                    })?;
+                    native.validate(variable)?;
+                } else {
+                    validate_icechunk_zarr_chunk(store_url, selector)?;
+                }
             }
             Self::InferenceTensor {
                 model_id,
@@ -791,6 +927,17 @@ mod tests {
                 variable: "t2m".into(),
                 selector: serde_json::json!([0, 1]),
             },
+            DataSourceSpec::ZarrChunk {
+                store_url: crate::zarr::ZARR_STATISTICS_ROOT.into(),
+                variable: "2m_temperature_mean".into(),
+                selector: serde_json::json!({
+                    "kind": "wn3_statistics",
+                    "group": "res_0p1",
+                    "reference_time_utc": "2026-12-22T00:00:00Z",
+                    "lead_h": 2,
+                    "run_ref": "run-1"
+                }),
+            },
             DataSourceSpec::InferenceTensor {
                 model_id: "m".into(),
                 run_id: "r".into(),
@@ -810,6 +957,53 @@ mod tests {
 
     #[test]
     fn source_validation_checks_identifiers_urls_zoom_and_auth_profiles() {
+        let zarr = |store_url: &str, group, array: &str| DataSourceSpec::ZarrChunk {
+            store_url: store_url.into(),
+            variable: array.into(),
+            selector: serde_json::json!({
+                "kind": "wn3_statistics",
+                "group": group,
+                "reference_time_utc": "2026-12-22T00:00:00Z",
+                "lead_h": 2,
+                "run_ref": "run-1"
+            }),
+        };
+        assert!(
+            zarr(
+                crate::zarr::ZARR_STATISTICS_ROOT,
+                crate::zarr::ZarrGroup::Res0p1,
+                "2m_temperature_mean"
+            )
+            .validate()
+            .is_ok()
+        );
+        assert!(
+            zarr(
+                "gs://other/root.zarr",
+                crate::zarr::ZarrGroup::Res0p1,
+                "2m_temperature_mean"
+            )
+            .validate()
+            .is_err()
+        );
+        assert!(
+            zarr(
+                crate::zarr::ZARR_STATISTICS_ROOT,
+                crate::zarr::ZarrGroup::Res0p1,
+                "arbitrary"
+            )
+            .validate()
+            .is_err()
+        );
+        let mut mixed = zarr(
+            crate::zarr::ZARR_STATISTICS_ROOT,
+            crate::zarr::ZarrGroup::Res0p1,
+            "2m_temperature_mean",
+        );
+        if let DataSourceSpec::ZarrChunk { selector, .. } = &mut mixed {
+            selector["group"] = serde_json::json!("res_1p0");
+        }
+        assert!(mixed.validate().is_err());
         assert!(validate_source_id("forecast_2m-west").is_ok());
         assert!(validate_source_id("").is_err());
         assert!(validate_source_id(&"a".repeat(65)).is_err());

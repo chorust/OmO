@@ -48,9 +48,31 @@ pub fn canonical_request_hash(key: &CanonicalSnapshotKey) -> Result<String, Snap
         serde_json::to_value(key).map_err(|error| SnapshotError::Metadata(error.to_string()))?;
     normalize_value(&mut value)?;
     remove_controls(&mut value);
+    let value = sort_json_keys(value);
     let bytes =
         serde_json::to_vec(&value).map_err(|error| SnapshotError::Metadata(error.to_string()))?;
     Ok(format!("{:x}", Sha256::digest(bytes)))
+}
+
+fn sort_json_keys(value: serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Array(values) => {
+            serde_json::Value::Array(values.into_iter().map(sort_json_keys).collect())
+        }
+        serde_json::Value::Object(values) => {
+            let mut entries: Vec<(String, serde_json::Value)> = values
+                .into_iter()
+                .map(|(k, v)| (k, sort_json_keys(v)))
+                .collect();
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            let mut sorted = serde_json::Map::with_capacity(entries.len());
+            for (k, v) in entries {
+                sorted.insert(k, v);
+            }
+            serde_json::Value::Object(sorted)
+        }
+        other => other,
+    }
 }
 
 fn remove_controls(value: &mut serde_json::Value) {

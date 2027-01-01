@@ -79,6 +79,7 @@ fn live_worker_series_3_stations_returns_valid_cycle_and_distances() {
             rows: 100_000,
             bytes: 64 * 1024 * 1024,
         },
+        zarr: None,
     };
     send(
         &mut stdin,

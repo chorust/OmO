@@ -326,6 +326,14 @@ pub(in crate::ui) fn panel(controller: MapController) -> impl IntoElement {
                                 })
                             },
                             || text("icechunk").app_class(BADGE),
+                        ))
+                        .child(when(
+                            move || {
+                                field.get().is_some_and(|f| {
+                                    f.result.source_layout == SourceLayout::ZarrStatistics
+                                })
+                            },
+                            || text("zarr statistics").app_class(BADGE),
                         )),
                 )
                 .child(

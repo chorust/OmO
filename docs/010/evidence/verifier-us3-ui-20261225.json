@@ -1,0 +1,507 @@
+{
+  "scope": "profiles",
+  "reference_check": {
+    "status": "ok",
+    "station_temperature_positions": 18000,
+    "anchor_temperature_positions": 360,
+    "anchor_wind_positions": 48,
+    "bbox_positions": 6461
+  },
+  "series_profiles": [
+    {
+      "file": "/tmp/verify-logs/formal/sc002-default-c8-s1-48.jsonl",
+      "station_count": 1,
+      "window": [
+        1,
+        48
+      ],
+      "attempts": 20,
+      "successes": 20,
+      "failures": 0,
+      "success_ratio_percent": 100.0,
+      "success_at_least_95": true,
+      "retries_total": 0,
+      "truth_checked_expected": 48,
+      "truth_mismatches_total": 0,
+      "missing_values_expected": 0,
+      "truth_ok": true,
+      "median_series_ms": 1371,
+      "p95_series_ms": 1421,
+      "median_e2e_ms": 1371,
+      "p95_e2e_ms": 1421,
+      "max_download_bytes": 211044,
+      "download_limit_bytes": 300000,
+      "downloads_within_limit": true,
+      "sc002_series_median_target_ms": 2000,
+      "sc002_worker_series_met": true,
+      "sc002_worker_e2e_met": true,
+      "sc003_first_median_target_ms": null,
+      "sc003_first_met": null,
+      "failing_samples": []
+    },
+    {
+      "file": "/tmp/verify-logs/formal/sc002-default-c8-s1-360.jsonl",
+      "station_count": 1,
+      "window": [
+        1,
+        360
+      ],
+      "attempts": 20,
+      "successes": 20,
+      "failures": 0,
+      "success_ratio_percent": 100.0,
+      "success_at_least_95": true,
+      "retries_total": 0,
+      "truth_checked_expected": 360,
+      "truth_mismatches_total": 0,
+      "missing_values_expected": 0,
+      "truth_ok": true,
+      "median_series_ms": 3276,
+      "p95_series_ms": 3619,
+      "median_e2e_ms": 3276,
+      "p95_e2e_ms": 3619,
+      "max_download_bytes": 1587865,
+      "download_limit_bytes": 2000000,
+      "downloads_within_limit": true,
+      "sc002_series_median_target_ms": 4000,
+      "sc002_worker_series_met": true,
+      "sc002_worker_e2e_met": true,
+      "sc003_first_median_target_ms": null,
+      "sc003_first_met": null,
+      "failing_samples": []
+    },
+    {
+      "file": "/tmp/verify-logs/formal/sc002-default-c8-50-360.jsonl",
+      "station_count": 50,
+      "window": [
+        1,
+        360
+      ],
+      "attempts": 20,
+      "successes": 20,
+      "failures": 0,
+      "success_ratio_percent": 100.0,
+      "success_at_least_95": true,
+      "retries_total": 0,
+      "truth_checked_expected": 18000,
+      "truth_mismatches_total": 0,
+      "missing_values_expected": 0,
+      "truth_ok": true,
+      "median_series_ms": 6791,
+      "p95_series_ms": 7248,
+      "median_e2e_ms": 6791,
+      "p95_e2e_ms": 7249,
+      "max_download_bytes": 6331620,
+      "download_limit_bytes": 8000000,
+      "downloads_within_limit": true,
+      "sc002_series_median_target_ms": 8000,
+      "sc002_worker_series_met": true,
+      "sc002_worker_e2e_met": true,
+      "sc003_first_median_target_ms": null,
+      "sc003_first_met": null,
+      "failing_samples": []
+    }
+  ],
+  "sc003_first_profiles": [
+    {
+      "file": "/tmp/verify-logs/formal/sc003-first.jsonl",
+      "station_count": 1,
+      "window": [
+        1,
+        48
+      ],
+      "attempts": 20,
+      "successes": 20,
+      "failures": 0,
+      "success_ratio_percent": 100.0,
+      "success_at_least_95": true,
+      "retries_total": 0,
+      "truth_checked_expected": 48,
+      "truth_mismatches_total": 0,
+      "missing_values_expected": 0,
+      "truth_ok": true,
+      "median_series_ms": 5578.847,
+      "p95_series_ms": 6017.781,
+      "median_e2e_ms": 5578.847,
+      "p95_e2e_ms": 6017.781,
+      "max_download_bytes": 211044,
+      "download_limit_bytes": 300000,
+      "downloads_within_limit": true,
+      "sc002_series_median_target_ms": 2000,
+      "sc002_worker_series_met": false,
+      "sc002_worker_e2e_met": false,
+      "sc003_first_median_target_ms": 6000,
+      "sc003_first_met": true,
+      "failing_samples": []
+    }
+  ],
+  "map_profiles": [
+    {
+      "file": "/tmp/verify-logs/formal/sc002-default-c8-map24.jsonl",
+      "truth_ok": true,
+      "evaluations": [
+        {
+          "scenario": "native_zarr_map_sc002_worker",
+          "summary": {
+            "all_downloads_within_limit": true,
+            "attempts": 20,
+            "bbox": [
+              31.0,
+              40.0,
+              105.0,
+              112.0
+            ],
+            "download_limit_bytes": 2000000,
+            "failures": 0,
+            "kind": "summary",
+            "lead_h": 24,
+            "max_download_bytes": 1260756,
+            "median_load_ms": 1858,
+            "median_render_ms": 5,
+            "median_submit_to_rendered_ms": 1863,
+            "mode": "sc002",
+            "p95_load_ms": 2047,
+            "p95_render_ms": 5,
+            "p95_submit_to_rendered_ms": 2053,
+            "sc002_median_4s_met": true,
+            "sc002_precondition_met": true,
+            "sc002_precondition_samples": 20,
+            "scenario": "native_zarr_map_sc002_worker",
+            "scope": "SC-002 precondition: session catalog/coords warm (group_cache_hit=true) and inner-block cache cleared before each sample (target values not held); worker map_load_field + map_render_tiles wall time, excludes desktop UI compositing",
+            "success_ratio_at_least_95": true,
+            "success_ratio_percent": 100.0,
+            "successes": 20,
+            "truth_checked": 20,
+            "truth_mismatches_total": 0
+          },
+          "truth_ok": true,
+          "sc002_worker_map_met": true
+        }
+      ]
+    },
+    {
+      "file": "/tmp/verify-logs/formal/map-switch20.jsonl",
+      "truth_ok": true,
+      "evaluations": [
+        {
+          "scenario": "native_zarr_map_hour_switch",
+          "summary": {
+            "cross_48_to_49_median_ms": 25,
+            "cross_48_to_49_values_ms": [
+              20,
+              25,
+              25,
+              20,
+              20,
+              25,
+              25,
+              25,
+              25,
+              25,
+              25,
+              20,
+              20,
+              25,
+              20,
+              20,
+              25,
+              20,
+              25,
+              20
+            ],
+            "kind": "summary",
+            "median_switch_ms": 25,
+            "mode": "switch",
+            "p95_switch_ms": 25,
+            "sc004_spot_reads_match": true,
+            "sc004_switch_ratio_met": true,
+            "sc004_zero_wrong_time_labels": true,
+            "scenario": "native_zarr_map_hour_switch",
+            "scope": "worker map_load_field + map_render_tiles wall time after region preloading, with untimed post-switch map_inspect truth read; excludes desktop UI compositing",
+            "sequence_details": [
+              {
+                "cross_48_to_49_ms": 20,
+                "meets_95_percent": true,
+                "sequence": 1,
+                "transitions": 48,
+                "under_100ms": 48,
+                "wrong_time_labels": 0
+              },
+              {
+                "cross_48_to_49_ms": 25,
+                "meets_95_percent": true,
+                "sequence": 2,
+                "transitions": 48,
+                "under_100ms": 48,
+                "wrong_time_labels": 0
+              },
+              {
+                "cross_48_to_49_ms": 25,
+                "meets_95_percent": true,
+                "sequence": 3,
+                "transitions": 48,
+                "under_100ms": 48,
+                "wrong_time_labels": 0
+              },
+              {
+                "cross_48_to_49_ms": 20,
+                "meets_95_percent": true,
+                "sequence": 4,
+                "transitions": 48,
+                "under_100ms": 48,
+                "wrong_time_labels": 0
+              },
+              {
+                "cross_48_to_49_ms": 20,
+                "meets_95_percent": true,
+                "sequence": 5,
+                "transitions": 48,
+                "under_100ms": 48,
+                "wrong_time_labels": 0
+              },
+              {
+                "cross_48_to_49_ms": 25,
+                "meets_95_percent": true,
+                "sequence": 6,
+                "transitions": 48,
+                "under_100ms": 48,
+                "wrong_time_labels": 0
+              },
+              {
+                "cross_48_to_49_ms": 25,
+                "meets_95_percent": true,
+                "sequence": 7,
+                "transitions": 48,
+                "under_100ms": 48,
+                "wrong_time_labels": 0
+              },
+              {
+                "cross_48_to_49_ms": 25,
+                "meets_95_percent": true,
+                "sequence": 8,
+                "transitions": 48,
+                "under_100ms": 48,
+                "wrong_time_labels": 0
+              },
+              {
+                "cross_48_to_49_ms": 25,
+                "meets_95_percent": true,
+                "sequence": 9,
+                "transitions": 48,
+                "under_100ms": 48,
+                "wrong_time_labels": 0
+              },
+              {
+                "cross_48_to_49_ms": 25,
+                "meets_95_percent": true,
+                "sequence": 10,
+                "transitions": 48,
+                "under_100ms": 48,
+                "wrong_time_labels": 0
+              },
+              {
+                "cross_48_to_49_ms": 25,
+                "meets_95_percent": true,
+                "sequence": 11,
+                "transitions": 48,
+                "under_100ms": 48,
+                "wrong_time_labels": 0
+              },
+              {
+                "cross_48_to_49_ms": 20,
+                "meets_95_percent": true,
+                "sequence": 12,
+                "transitions": 48,
+                "under_100ms": 48,
+                "wrong_time_labels": 0
+              },
+              {
+                "cross_48_to_49_ms": 20,
+                "meets_95_percent": true,
+                "sequence": 13,
+                "transitions": 48,
+                "under_100ms": 48,
+                "wrong_time_labels": 0
+              },
+              {
+                "cross_48_to_49_ms": 25,
+                "meets_95_percent": true,
+                "sequence": 14,
+                "transitions": 48,
+                "under_100ms": 48,
+                "wrong_time_labels": 0
+              },
+              {
+                "cross_48_to_49_ms": 20,
+                "meets_95_percent": true,
+                "sequence": 15,
+                "transitions": 48,
+                "under_100ms": 48,
+                "wrong_time_labels": 0
+              },
+              {
+                "cross_48_to_49_ms": 20,
+                "meets_95_percent": true,
+                "sequence": 16,
+                "transitions": 48,
+                "under_100ms": 48,
+                "wrong_time_labels": 0
+              },
+              {
+                "cross_48_to_49_ms": 25,
+                "meets_95_percent": true,
+                "sequence": 17,
+                "transitions": 48,
+                "under_100ms": 48,
+                "wrong_time_labels": 0
+              },
+              {
+                "cross_48_to_49_ms": 20,
+                "meets_95_percent": true,
+                "sequence": 18,
+                "transitions": 48,
+                "under_100ms": 48,
+                "wrong_time_labels": 0
+              },
+              {
+                "cross_48_to_49_ms": 25,
+                "meets_95_percent": true,
+                "sequence": 19,
+                "transitions": 48,
+                "under_100ms": 48,
+                "wrong_time_labels": 0
+              },
+              {
+                "cross_48_to_49_ms": 20,
+                "meets_95_percent": true,
+                "sequence": 20,
+                "transitions": 48,
+                "under_100ms": 48,
+                "wrong_time_labels": 0
+              }
+            ],
+            "sequences": 20,
+            "sequences_meeting_95_percent": 20,
+            "transitions_per_sequence": 48,
+            "transitions_total": 960,
+            "truth_checked_total": 960,
+            "truth_mismatches_total": 0,
+            "under_100ms_percent": 100.0,
+            "under_100ms_total": 960,
+            "wrong_time_labels_total": 0
+          },
+          "truth_ok": true,
+          "sc004_worker_met": true
+        }
+      ]
+    },
+    {
+      "file": "/tmp/verify-logs/formal/map-reuse.jsonl",
+      "truth_ok": true,
+      "evaluations": [
+        {
+          "scenario": "native_zarr_map_cache_reuse",
+          "summary": {
+            "kind": "summary",
+            "lead_h": 24,
+            "mode": "reuse",
+            "reuse_verified": true,
+            "samples": [
+              {
+                "bytes_read": 1260756,
+                "cache_reused": false,
+                "pass": 1,
+                "range_requests": 10,
+                "reused_blocks": 0,
+                "status": "ok",
+                "submit_to_rendered_ms": 6699,
+                "validation_bytes": 15456
+              },
+              {
+                "bytes_read": 0,
+                "cache_reused": true,
+                "pass": 2,
+                "range_requests": 0,
+                "reused_blocks": 6,
+                "status": "ok",
+                "submit_to_rendered_ms": 15,
+                "validation_bytes": 0
+              },
+              {
+                "bytes_read": 0,
+                "cache_reused": true,
+                "pass": 3,
+                "range_requests": 0,
+                "reused_blocks": 6,
+                "status": "ok",
+                "submit_to_rendered_ms": 15,
+                "validation_bytes": 0
+              }
+            ],
+            "scenario": "native_zarr_map_cache_reuse",
+            "scope": "distinct field_id per pass so worker field cache cannot serve; measures inner-block cache reuse and separates validation metadata bytes"
+          },
+          "truth_ok": true,
+          "sc003_map_reuse_met": true
+        }
+      ]
+    }
+  ],
+  "ui_map_sc004": {
+    "source_file": "/home/blizhan/repo/github/OmO/docs/010/evidence/ui-map-sc004-20261225.json",
+    "under100_sync_count": 48,
+    "under100_label_count": 48,
+    "under100_px_count": 48,
+    "wrong_time_labels": 0,
+    "sync_median_ms": 65.96,
+    "sync_p95_ms": 83.81,
+    "label_median_ms": 57.87,
+    "px_median_ms": 65.96,
+    "cross_48_to_49_sync_ms": 2407.87,
+    "checks": {
+      "raster_probe_rect_non_degenerate": true,
+      "hot48_sequence_is_leads_1_to_48_from_run_ref": true,
+      "hot48_under100_sync_at_least_95_percent": true,
+      "hot48_zero_wrong_time_labels": true,
+      "cross_48_to_49_completed_and_time_correct": true,
+      "play_pause_entered_advanced_and_stopped": true,
+      "jump_24_label_correct": true,
+      "palette_values_and_valid_time_unchanged": true,
+      "next_metric_switch_stale_free": true,
+      "cache_clear_logical_zero_and_restricted_hidden": true
+    },
+    "ui_sc004_met": true
+  },
+  "live_product_checks": {
+    "source_file": "/home/blizhan/repo/github/OmO/docs/010/evidence/live-v2-v4-results-20261224.json",
+    "checks": {
+      "three_cities_and_colocated": true,
+      "quota_lru_and_clear": true,
+      "reopen_persistent_cache_and_overlap": true,
+      "v4_sql_and_exports": true,
+      "sc003_first_query_fresh_worker": true
+    },
+    "raw_reported_pass": {
+      "three_cities_and_colocated": true,
+      "quota_lru_and_clear": true,
+      "reopen_persistent_cache_and_overlap": true,
+      "v4_sql_and_exports": true,
+      "sc003_first_query_fresh_worker": true
+    }
+  },
+  "ui_monotonic_timing": {
+    "samples": 23,
+    "median_ms": 12,
+    "p95_ms": 13,
+    "sanitized_and_monotonic": true
+  },
+  "all_series_truth_ok": true,
+  "all_map_truth_ok": true,
+  "all_sc002_worker_series_met": true,
+  "all_sc003_first_met": true,
+  "any_sc004_worker_met": true,
+  "any_sc003_map_reuse_met": true,
+  "all_live_product_checks_pass": true,
+  "timing_sanitized": true,
+  "all_sc002_worker_map_met": true
+}

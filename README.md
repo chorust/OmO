@@ -133,6 +133,14 @@ OMOBENCH_BOOTSTRAP_CONFIG=/abs/path/to/bootstrap.json ./omo-app
 6. **导出**：CSV / Parquet，附 `omo-export-sidecar/2` 溯源（站点哈希、目录条目与版本、run、窗口、方案、查询、署名）；仅在 sidecar 提交后才显示 “saved”。
 7. **工程文件**：`.omoproj`（`omo-project/1`）支持原子保存/打开、标题栏脏标记 “●”、2 s 防抖与 30 s 周期草稿、崩溃后启动恢复提示、拒绝更新的 schema 主版本。快捷键：`Ctrl/Cmd+N`、`Ctrl/Cmd+Shift+O`、`Ctrl/Cmd+S`、`Ctrl/Cmd+Shift+S`。
 
+### 可选的原生 WeatherNext 3 Statistics Zarr 来源
+
+站点序列与区域地图可分别选择此来源；它不是默认来源，也不会替换现有 Open-Meteo 或 Icechunk 配置。固定根路径为 `gs://weathernext_3_0_0_statistics/zarr/predictions.zarr`，支持 `res_0p1` 与 `res_0p05`；读取预计算标量统计量，并按固定对象 generation 执行只读范围读取。
+
+Zarr 读取前，worker 必须在线验证本机用户的 Google Application Default Credentials（ADC）。`gcloud auth login` 不等同于 `gcloud auth application-default login`；若 ADC 缺失或失效，可运行后者恢复本地 ADC。不要下载或嵌入服务账号密钥；ADC 凭据只由 worker 的只读 GCS 适配层使用，不进入 UI、导出文件或 sidecar。
+
+离线时只可复用同一主体的已校验缓存块与定位索引，且不得晚于访问令牌到期时间或最近一次在线身份检查后 5 分钟（以较早者为准）；撤销身份会使绑定结果与缓存失效。持久化缓存默认关闭、可选启用，位于 `<worker data_dir>/cache/zarr.sqlite`，磁盘只保留校验完整的压缩内容与分片定位索引，按主体、对象 generation、元数据和 block 隔离，逻辑配额与启用状态按主体持久化，用户可随时清除。结果显示指标/统计量、单位、run/valid time 与缺失值；导出溯源记录来源/版本及 attribution terms，并在适用时保留历史/实时许可边界。
+
 数据署名：Weather data by Open-Meteo.com（CC BY 4.0）；Copyright © ECMWF（CC BY 4.0）。M1 在 O1280 上采用逐站点并行单点读取（Plan G，`max_workers: 20`），见 [研究记录](specs/002-m1-station-time-series/research.md) 与 [S1 证据](docs/m1/evidence/S1-spark-aarch64-20261123.md)。
 
 M1 验证脚本：`scripts/ci-verify-series.py`（网络烟测，网络失败报告 `skipped(network)`，绝不计为通过）、`scripts/export-pinned-series.py` + `scripts/compare-o1280-oracle.py`（SC-003 真值对照）。验收矩阵见 [docs/m1/acceptance.md](docs/m1/acceptance.md)。
@@ -141,7 +149,7 @@ M1 验证脚本：`scripts/ci-verify-series.py`（网络烟测，网络失败报
 
 `omo-app` 的 **Map** 标签页在滑动地图上展示已确认的站点（见 [M2 Spec](specs/003-m2-regional-tile-map/spec.md)）：
 
-1. **取景与加载**：地图自动框选已确认站点，并为当前视口加一格瓦片边距加载所选目录条目的数值场。`map_load_field` 优先读取 Open-Meteo `data_spatial/<model>` 归档，必要时回退到 `data_run` 归档，徽标会标明实际来源（回退时显示 `data_run fallback`）。参考主机上冷启动首次区域加载约 25 s（`SC-001` 预算：中位数 < 30 s）。
+1. **取景与加载**：地图自动框选已确认站点，并为当前视口加一格瓦片边距加载所选来源的数值场。Open-Meteo 的 `map_load_field` 路径优先读取 `data_spatial/<model>` 归档，必要时回退到 `data_run` 归档；徽标会标明实际来源（回退时显示 `data_run fallback`）。原生 Zarr 路径是可选的独立来源，具体范围与身份限制见上文。参考主机上 Open-Meteo 冷启动首次区域加载约 25 s（`SC-001` 预算：中位数 < 30 s）。
 2. **浏览**：拖动平移、滚轮缩放（z1–z12）、用 ◀ ▶ 切换有效时刻、五种色板（`turbo`、`viridis`、`coolwarm`、`magma`、`cividis`）可选，色标范围可锁定。悬停显示原生数值、单位、匹配格点与格距，读数来自 worker 缓存的数值场（`map_inspect`），绝不从瓦片像素反推。已接收数据带 `received, not saved` 徽标。
 3. **图层栈**（工具栏 **Layers**）：内置 Natural Earth 海岸线与国界（公有领域，随程序打包，离线可用）、预报场、站点叠加层，以及任意数量的本地 `.pmtiles` 归档。每层可隐藏、调序并设置不透明度。输入归档绝对路径即可挂载；支持栅格（PNG/JPEG/WebP）与矢量（MVT，使用固定内置主题绘制）PMTiles v3，内部压缩支持 gzip、brotli、zstd。损坏或不支持的归档保留在图层栈中并显示诊断，不会阻塞其他图层。程序不会访问任何远程瓦片服务。
 4. **Export Map PNG…**（工具栏按钮与 **File** 菜单）：地图稳定后，将可见图层、站点、色标、起报/有效时间标题和署名页脚合成为一张 PNG，并写入溯源 sidecar `<name>.png.omo.json`（`omo-export-sidecar/3`：视口、有效时刻、`source_layout`、色标、含归档指纹的图层列表、署名，以及 PNG 的 `/data/sha256`）。sidecar 原子重命名是唯一提交点，成功后徽标才变为 `saved → <path>`。选择已存在的目标会先确认；系统保存对话框不可用时出现手动路径输入框。

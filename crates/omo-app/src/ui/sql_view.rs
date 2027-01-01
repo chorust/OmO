@@ -21,6 +21,8 @@ pub(crate) fn panel(
                     view()
                         .app_class("flex-row items-center gap-2")
                         .child(text("SQL PREVIEW").app_class("text-xs font-semibold tracking-widest text-[#5c6e65] dark:text-[#a6b2a9]"))
+                        .child(text("Received result only · authorization-bound").app_class("text-[10px] text-[#7d877f] dark:text-[#9ba69e]"))
+                        .child(text("Result metadata includes unmatched counts and truncation. WeatherNext historical data: CC BY 4.0; data newer than one hour: real-time terms (§§2–5). Exports record the applicable terms.").app_class("text-[10px] text-[#7d877f] dark:text-[#9ba69e]"))
                         .child(text("DRAFT").app_class("rounded-full bg-[#eee9dc] px-2 py-1 text-[10px] font-semibold tracking-wide text-[#786b4e] dark:bg-[#393729] dark:text-[#d2c99c]")),
                 )
                 .child(

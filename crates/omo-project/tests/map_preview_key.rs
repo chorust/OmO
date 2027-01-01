@@ -19,6 +19,9 @@ fn key() -> MapPreviewKey {
         catalog_entry_id: "ecmwf_ifs.temperature_2m".into(),
         catalog_version: "2026-11-25.1".into(),
         run_ref: "2026-11-25T00:00:00Z".into(),
+        active_metric: None,
+        selection_id: None,
+        region_version: None,
         icechunk_snapshot_id: None,
         icechunk_statistic: None,
         valid_time_utc: "2026-11-25T06:00:00Z".into(),
@@ -49,6 +52,9 @@ fn equality_covers_every_field() {
     vary!(catalog_entry_id, "other.entry".into());
     vary!(catalog_version, "2026-11-25.2".into());
     vary!(run_ref, "latest_complete".into());
+    vary!(active_metric, Some("temperature_2m_mean".into()));
+    vary!(selection_id, Some("selection-2".into()));
+    vary!(region_version, Some("coordinates-2".into()));
     vary!(icechunk_snapshot_id, Some("SNAP1".into()));
     vary!(icechunk_statistic, Some("p90".into()));
     vary!(valid_time_utc, "2026-11-25T12:00:00Z".into());
@@ -65,6 +71,20 @@ fn equality_covers_every_field() {
     }
 }
 
+#[test]
+fn zarr_preview_fields_are_optional_for_legacy_map_keys() {
+    let key = key();
+    let mut value = serde_json::to_value(&key).unwrap();
+    let object = value.as_object_mut().unwrap();
+    object.remove("active_metric");
+    object.remove("selection_id");
+    object.remove("region_version");
+    let restored: MapPreviewKey = serde_json::from_value(value).unwrap();
+    assert_eq!(restored.active_metric, None);
+    assert_eq!(restored.selection_id, None);
+    assert_eq!(restored.region_version, None);
+    assert_eq!(restored, key);
+}
 #[test]
 fn negative_zero_range_normalises_to_positive_zero() {
     let a = MapPreviewKey::normalized_range(Some(-0.0), Some(5.0)).unwrap();

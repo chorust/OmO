@@ -28,6 +28,7 @@ fn m1_bodies_round_trip_and_new_fail_kinds_are_stable() {
             rows: 10,
             bytes: 20,
         },
+        zarr: None,
     };
     assert_eq!(round_trip(&request), request);
     let explicit = RunSelector::explicit("2026-11-23T00:00:00Z");
@@ -54,24 +55,28 @@ fn m1_bodies_round_trip_and_new_fail_kinds_are_stable() {
         },
         plan: "G".into(),
         scan_metrics: json!({}),
+        zarr: None,
     };
     assert_eq!(round_trip(&result), result);
 
     let check = CatalogCheckRequest {
         entry: entry.clone(),
+        zarr_selection: None,
     };
     assert_eq!(round_trip(&check), check);
     let ready = CatalogCheckResult {
         entry_id: entry.id.clone(),
         readiness: Readiness::Ready { run: run.clone() },
+        zarr: None,
     };
     assert_eq!(round_trip(&ready), ready);
     let resolve = ResolveRunRequest {
         entry,
         run: RunSelector::latest_complete(),
+        zarr_selection: None,
     };
     assert_eq!(round_trip(&resolve), resolve);
-    let resolved = ResolveRunResult { run };
+    let resolved = ResolveRunResult { run, zarr: None };
     assert_eq!(round_trip(&resolved), resolved);
     let sql = SqlSessionRequest {
         stations_ref: "stations.csv".into(),

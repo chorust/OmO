@@ -1,0 +1,140 @@
+{
+  "reference": "ok",
+  "station_count": 50,
+  "series_checks": {
+    "station_temperature_positions": 18000,
+    "anchor_temperature_positions": 360,
+    "anchor_wind_positions": 48
+  },
+  "quantile_comparison_mode": "product_vs_source",
+  "quantile_endpoint_checks": [
+    {
+      "group": "res_0p1",
+      "array": "temperature_2m_p10",
+      "endpoint": "first",
+      "lead_h": 1,
+      "valid_time_utc": "2026-12-22T01:00:00Z",
+      "source_value": 267.44012451171875,
+      "product_value": 267.44012451171875,
+      "comparison": "product_vs_source",
+      "status": "ok"
+    },
+    {
+      "group": "res_0p1",
+      "array": "temperature_2m_p10",
+      "endpoint": "last",
+      "lead_h": 360,
+      "valid_time_utc": "2027-01-06T00:00:00Z",
+      "source_value": 267.4467468261719,
+      "product_value": 267.4467468261719,
+      "comparison": "product_vs_source",
+      "status": "ok"
+    },
+    {
+      "group": "res_0p1",
+      "array": "temperature_2m_p90",
+      "endpoint": "first",
+      "lead_h": 1,
+      "valid_time_utc": "2026-12-22T01:00:00Z",
+      "source_value": 268.7270202636719,
+      "product_value": 268.7270202636719,
+      "comparison": "product_vs_source",
+      "status": "ok"
+    },
+    {
+      "group": "res_0p1",
+      "array": "temperature_2m_p90",
+      "endpoint": "last",
+      "lead_h": 360,
+      "valid_time_utc": "2027-01-06T00:00:00Z",
+      "source_value": 272.519287109375,
+      "product_value": 272.519287109375,
+      "comparison": "product_vs_source",
+      "status": "ok"
+    },
+    {
+      "group": "res_0p05",
+      "array": "station_head_temperature_2m_p10",
+      "endpoint": "first",
+      "lead_h": 1,
+      "valid_time_utc": "2026-12-22T01:00:00Z",
+      "source_value": 268.65802001953125,
+      "product_value": 268.65802001953125,
+      "comparison": "product_vs_source",
+      "status": "ok"
+    },
+    {
+      "group": "res_0p05",
+      "array": "station_head_temperature_2m_p10",
+      "endpoint": "last",
+      "lead_h": 360,
+      "valid_time_utc": "2027-01-06T00:00:00Z",
+      "source_value": 266.9198303222656,
+      "product_value": 266.9198303222656,
+      "comparison": "product_vs_source",
+      "status": "ok"
+    },
+    {
+      "group": "res_0p05",
+      "array": "station_head_temperature_2m_p90",
+      "endpoint": "first",
+      "lead_h": 1,
+      "valid_time_utc": "2026-12-22T01:00:00Z",
+      "source_value": 271.33984375,
+      "product_value": 271.33984375,
+      "comparison": "product_vs_source",
+      "status": "ok"
+    },
+    {
+      "group": "res_0p05",
+      "array": "station_head_temperature_2m_p90",
+      "endpoint": "last",
+      "lead_h": 360,
+      "valid_time_utc": "2027-01-06T00:00:00Z",
+      "source_value": 273.7976989746094,
+      "product_value": 273.7976989746094,
+      "comparison": "product_vs_source",
+      "status": "ok"
+    }
+  ],
+  "native_region_source_check": {
+    "group": "res_0p1",
+    "array": "temperature_2m_mean",
+    "lead_index": 23,
+    "bbox": [
+      31.0,
+      40.0,
+      105.0,
+      112.0
+    ],
+    "shape": [
+      91,
+      71
+    ],
+    "matched_values": 6461,
+    "missing_values": 0
+  },
+  "timing_evidence": {
+    "first_result_samples": 0,
+    "directory_ready_samples": 0,
+    "status": "not_run"
+  },
+  "fault_evidence": {
+    "controlled_cases": 0,
+    "status": "not_run"
+  },
+  "live_only_skips": [
+    {
+      "item": "product playback, warm-cache reuse, project reopen, cross-view display, and cache-clear traffic",
+      "reason": "the verifier reads the remote source independently and has no instrumented app session or cache traffic observer"
+    },
+    {
+      "item": "first-result and directory-ready timing samples",
+      "reason": "0 samples; requires instrumented interactive product runs, so this scoped reference check is not a timing pass"
+    },
+    {
+      "item": "complete fault conclusions",
+      "reason": "0 controlled cases; requires product fault runs, so this scoped reference check is not a fault pass"
+    }
+  ]
+}

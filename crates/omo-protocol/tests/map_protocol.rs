@@ -107,11 +107,84 @@ fn load_field_request_and_result_round_trip_with_contract_field_names() {
         coverage_bbox: bbox,
         scan_metrics: json!({"read_requests": 3}),
         readout_path: Some("/tmp/g1/field_f1.f32bin".into()),
+        zarr: None,
     };
     assert_eq!(round_trip(&result), result);
     let value = serde_json::to_value(&result).unwrap();
     assert_eq!(value["source_layout"], "data_run");
     assert_eq!(value["stats"]["unit"], "°C");
+    let mut legacy_wire = value;
+    legacy_wire.as_object_mut().unwrap().remove("zarr");
+    let restored: LoadFieldResult = serde_json::from_value(legacy_wire).unwrap();
+    assert_eq!(restored.zarr, None);
+}
+
+#[test]
+fn zarr_map_identity_round_trips_and_rejects_conflicting_selectors() {
+    use omo_protocol::map::{ZarrMapIdentity, ZarrMapRequest};
+    use omo_protocol::zarr::{
+        RunRef, SelectionId, ZarrGroup, ZarrLeadWindow, ZarrMetric, ZarrStatistic,
+    };
+
+    let run_ref = RunRef("opaque-run-id".into());
+    let run = MapRunSelector::Explicit("2026-12-22T00:00:00Z".into());
+    assert!(run.is_explicit());
+    assert!(!MapRunSelector::LatestComplete.is_explicit());
+
+    let zarr = ZarrMapRequest {
+        active_array: "temperature_2m_mean".into(),
+        metrics: vec![ZarrMetric {
+            group: ZarrGroup::Res0p1,
+            array_name: "temperature_2m_mean".into(),
+            variable: "temperature_2m".into(),
+            statistic: ZarrStatistic::Mean,
+        }],
+        run_ref: Some(run_ref.clone()),
+        window: ZarrLeadWindow {
+            start_h: 1,
+            end_h: 48,
+        },
+    };
+    assert!(zarr.validate(ZarrGroup::Res0p1, 48).is_ok());
+    assert!(zarr.validate(ZarrGroup::Res0p1, 47).is_err());
+    assert!(
+        ZarrMapRequest {
+            active_array: "wind_speed_100m_mean".into(),
+            ..zarr.clone()
+        }
+        .validate(ZarrGroup::Res0p1, 48)
+        .is_err()
+    );
+    assert_eq!(
+        serde_json::to_value(&zarr).unwrap()["active_array"],
+        "temperature_2m_mean"
+    );
+    assert!(MapRunSelector::parse("2026-02-31T00:00:00Z").is_err());
+    assert!(MapRunSelector::parse("2026-12-22T00:00:00+00:00").is_err());
+    assert!(
+        !MapBbox {
+            lat_min: 91.0,
+            lat_max: 92.0,
+            lon_spans: vec![[0.0, 1.0]]
+        }
+        .is_valid()
+    );
+    assert!(
+        MapBbox {
+            lat_min: 10.0,
+            lat_max: 20.0,
+            lon_spans: vec![[170.0, 180.0], [-180.0, -170.0]]
+        }
+        .is_valid()
+    );
+
+    let identity = ZarrMapIdentity {
+        active_array: "temperature_2m_mean".into(),
+        run_ref,
+        selection_id: SelectionId("sel-region-frame".into()),
+        region_version: "coords-9".into(),
+    };
+    assert_eq!(round_trip(&identity), identity);
 }
 
 #[test]
@@ -202,6 +275,9 @@ fn render_tiles_and_inspect_bodies_round_trip() {
             latitude: 31.2,
             longitude: 121.5,
             sample: sample.clone(),
+            source_layout: None,
+            source_object: None,
+            object_version: None,
         };
         assert_eq!(round_trip(&body), body);
     }

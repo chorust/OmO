@@ -38,6 +38,43 @@ pub struct StationSeriesRow {
     pub object_version: Option<String>,
 }
 
+/// A verified Zarr sample. `value: None` represents a confirmed missing value.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ZarrStationSeriesSample {
+    pub valid_time_utc: String,
+    pub value: Option<f64>,
+    pub source_object: String,
+    pub object_version: String,
+}
+
+/// Assemble verified Zarr samples without dropping NULL positions.
+pub fn assemble_zarr_station_series(
+    station_id: &str,
+    array_name: &str,
+    samples: impl IntoIterator<Item = ZarrStationSeriesSample>,
+    grid_lat: Option<f64>,
+    grid_lon: Option<f64>,
+    distance_m: Option<f64>,
+) -> Result<Vec<StationSeriesRow>, SeriesError> {
+    let mut rows = Vec::new();
+    for sample in samples {
+        let row = StationSeriesRow {
+            station_id: station_id.to_owned(),
+            variable: array_name.to_owned(),
+            valid_time_utc: sample.valid_time_utc,
+            value: sample.value,
+            grid_lat,
+            grid_lon,
+            distance_m,
+            source_object: Some(sample.source_object),
+            object_version: Some(sample.object_version),
+        };
+        row.validate()?;
+        rows.push(row);
+    }
+    Ok(rows)
+}
+
 impl StationSeriesRow {
     pub fn validate(&self) -> Result<(), SeriesError> {
         if self.station_id.is_empty() || self.variable.is_empty() {
@@ -183,5 +220,52 @@ fn csv_field(value: &str) -> String {
         format!("\"{}\"", value.replace('"', "\"\""))
     } else {
         value.to_owned()
+    }
+}
+
+#[cfg(test)]
+mod zarr_assembly_tests {
+    use super::*;
+
+    #[test]
+    fn assembly_keeps_null_positions_array_name_and_provenance() {
+        let rows = assemble_zarr_station_series(
+            "station-1",
+            "temperature",
+            [
+                ZarrStationSeriesSample {
+                    valid_time_utc: "2026-01-01T00:00:00Z".to_owned(),
+                    value: Some(12.5),
+                    source_object: "gs://bucket/first".to_owned(),
+                    object_version: "v7".to_owned(),
+                },
+                ZarrStationSeriesSample {
+                    valid_time_utc: "2026-01-01T01:00:00Z".to_owned(),
+                    value: None,
+                    source_object: "gs://bucket/second".to_owned(),
+                    object_version: "v8".to_owned(),
+                },
+            ],
+            Some(35.0),
+            Some(-110.0),
+            Some(100.0),
+        )
+        .unwrap();
+
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].variable, "temperature");
+        assert_eq!(rows[1].value, None);
+        assert_eq!(
+            rows.iter()
+                .map(|row| row.source_object.as_deref())
+                .collect::<Vec<_>>(),
+            [Some("gs://bucket/first"), Some("gs://bucket/second")]
+        );
+        assert_eq!(
+            rows.iter()
+                .map(|row| row.object_version.as_deref())
+                .collect::<Vec<_>>(),
+            [Some("v7"), Some("v8")]
+        );
     }
 }

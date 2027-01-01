@@ -61,8 +61,12 @@ impl ProjectController {
 
     /// Cheap change fingerprint; tracks every persisted input reactively.
     pub fn fingerprint(&self) -> String {
+        let zarr_run = match self.series.zarr_run_choice.get() {
+            omo_project::doc::ZarrBatchChoice::LatestComplete => "latest_complete".to_owned(),
+            omo_project::doc::ZarrBatchChoice::Explicit(utc) => format!("explicit:{utc}"),
+        };
         format!(
-            "{}|{}|{}|{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
             self.series
                 .snapshot
                 .get()
@@ -75,6 +79,12 @@ impl ProjectController {
             self.series.station_filter.get(),
             self.sql.get(),
             self.map.state_fingerprint(),
+            zarr_run,
+            self.series.zarr_selected_metric_names.get().join(","),
+            self.series
+                .zarr_active_metric_name
+                .get()
+                .unwrap_or_default(),
         )
     }
 
@@ -116,10 +126,16 @@ impl ProjectController {
             .get_untracked()
             .map(|catalog| catalog.version)
             .unwrap_or_default();
-        doc.catalog_selection = CatalogSelection {
-            entry_id: self.series.selected_entry.get_untracked(),
-            catalog_version,
-        };
+        doc.set_catalog_selection(
+            CatalogSelection {
+                entry_id: self.series.selected_entry.get_untracked(),
+                catalog_version,
+            },
+            self.series
+                .selected_catalog_entry()
+                .is_some_and(|entry| entry.zarr_layout.is_some()),
+        );
+        let _ = doc.set_zarr_selection(self.series.snapshot_zarr_selection());
         let default = PreviewWindow::default();
         doc.window = PreviewWindow {
             start_h: self
@@ -180,6 +196,8 @@ impl ProjectController {
             .set(doc.view.selected_station_ids.join(", "));
         self.series.outcome.set(None);
         self.series.draft.set(None);
+        self.series
+            .restore_zarr_selection(doc.zarr_selection.clone());
         if let Some(tab) = doc.sql_tabs.first() {
             (self.on_edit)(tab.sql.clone());
         }

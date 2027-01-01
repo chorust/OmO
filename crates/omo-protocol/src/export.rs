@@ -44,6 +44,28 @@ pub struct ExportSourceV4 {
     pub decode_stats: serde_json::Value,
 }
 
+/// Optional WeatherNext Zarr source and license metadata attached to export sidecars.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ExportZarrAttribution {
+    pub provider: String,
+    pub dataset: String,
+    pub group: String,
+    pub attribution: String,
+    pub terms: String,
+    pub evaluated_at_utc: String,
+    pub requested_run: String,
+    pub reference_time_utc: String,
+    pub window: crate::zarr::ZarrLeadWindow,
+    pub valid_times_utc: Vec<String>,
+    pub metrics: Vec<serde_json::Value>,
+    pub manifest_id: String,
+    pub objects: Vec<crate::zarr::ObjectVersion>,
+    pub checked_at_utc: String,
+    pub sampling: serde_json::Value,
+    pub transformations: Vec<String>,
+    pub terms_segments: Vec<crate::attribution::ZarrTermsSegment>,
+}
+
 /// Composite export sidecar metadata for `omo-export-sidecar/4`.
 ///
 /// The top-level `schema` and `data.sha256` fields retain the paths consumed by export recovery.
@@ -55,6 +77,9 @@ pub struct ExportSidecarV4 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compute_graph: Option<serde_json::Value>,
     pub propagated_provenance: crate::map::ValueProvenance,
+    /// Present only when the export includes a native Zarr source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zarr: Option<ExportZarrAttribution>,
 }
 
 /// Return true if `schema` is a supported export or snapshot sidecar schema.
@@ -85,9 +110,9 @@ mod tests {
     use crate::map::ValueProvenance;
 
     use super::{
-        ExportDataV4, ExportSidecarV4, ExportSourceV4, SIDECAR_SCHEMA, SIDECAR_SCHEMA_V2,
-        SIDECAR_SCHEMA_V3, SIDECAR_SCHEMA_V4, SNAPSHOT_SIDECAR_SCHEMA, is_supported_sidecar_schema,
-        sidecar_path,
+        ExportDataV4, ExportSidecarV4, ExportSourceV4, ExportZarrAttribution, SIDECAR_SCHEMA,
+        SIDECAR_SCHEMA_V2, SIDECAR_SCHEMA_V3, SIDECAR_SCHEMA_V4, SNAPSHOT_SIDECAR_SCHEMA,
+        is_supported_sidecar_schema, sidecar_path,
     };
 
     #[test]
@@ -128,6 +153,64 @@ mod tests {
     }
 
     #[test]
+    fn sidecar_v4_zarr_metadata_is_optional_without_changing_recovery_digest() {
+        let mut sidecar: ExportSidecarV4 = serde_json::from_value(json!({
+            "schema": SIDECAR_SCHEMA_V4,
+            "data": {"file":"map.png","sha256":"fixed-digest","format":"png","width":2,"height":3},
+            "sources": [],
+            "propagated_provenance":"encoded_numeric"
+        }))
+        .expect("decode older sidecar without zarr metadata");
+        assert!(sidecar.zarr.is_none());
+        let value = serde_json::to_value(&sidecar).expect("serialize old sidecar");
+        assert!(value.get("zarr").is_none());
+        assert_eq!(
+            value
+                .pointer("/data/sha256")
+                .and_then(serde_json::Value::as_str),
+            Some("fixed-digest")
+        );
+
+        sidecar.zarr = Some(ExportZarrAttribution {
+            provider: "Google DeepMind".to_owned(),
+            dataset: crate::zarr::ZARR_STATISTICS_ROOT.to_owned(),
+            group: "res_0p1".to_owned(),
+            attribution: crate::attribution::ZARR_ATTRIBUTION.to_owned(),
+            terms: "mixed".to_owned(),
+            evaluated_at_utc: "2026-01-01T12:00:00Z".to_owned(),
+            requested_run: "latest".to_owned(),
+            reference_time_utc: "2026-01-01T00:00:00Z".to_owned(),
+            window: crate::zarr::ZarrLeadWindow {
+                start_h: 1,
+                end_h: 2,
+            },
+            valid_times_utc: vec![
+                "2026-01-01T11:30:00Z".to_owned(),
+                "2026-01-01T12:00:00Z".to_owned(),
+            ],
+            metrics: vec![json!({"array_name":"temperature_2m_mean","unit":"K"})],
+            manifest_id: "manifest-hash".to_owned(),
+            objects: vec![],
+            checked_at_utc: "2026-01-01T11:00:00Z".to_owned(),
+            sampling: json!({"kind":"stations"}),
+            transformations: vec![],
+            terms_segments: vec![],
+        });
+        let value = serde_json::to_value(&sidecar).expect("serialize Zarr sidecar");
+        assert_eq!(value["zarr"]["provider"], "Google DeepMind");
+        assert_eq!(
+            value["zarr"]["valid_times_utc"].as_array().map(Vec::len),
+            Some(2)
+        );
+        assert_eq!(
+            value
+                .pointer("/data/sha256")
+                .and_then(serde_json::Value::as_str),
+            Some("fixed-digest")
+        );
+    }
+
+    #[test]
     fn sidecar_v4_serializes_provenance_and_preserves_recovery_fields() {
         let sidecar = ExportSidecarV4 {
             schema: SIDECAR_SCHEMA_V4.to_owned(),
@@ -149,6 +232,7 @@ mod tests {
             }],
             compute_graph: Some(json!({"output_node":"difference", "nodes":[]})),
             propagated_provenance: ValueProvenance::PaletteDecoded,
+            zarr: None,
         };
 
         let value = serde_json::to_value(&sidecar).expect("serialize sidecar v4");

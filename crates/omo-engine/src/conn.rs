@@ -6,7 +6,6 @@ use crate::{
         open_and_bootstrap,
     },
     config::BootstrapConfig,
-    probe,
 };
 
 /// A database connection that passed artifact verification, bootstrap probes, and the locked
@@ -57,6 +56,11 @@ impl BootstrappedConn {
         self.generation
     }
 
+    #[cfg(feature = "test-support")]
+    pub fn connection_for_test(&self) -> Result<&Connection, BootstrapError> {
+        self.connection()
+    }
+
     /// Obtain DuckDB's thread-safe cancellation handle without exposing the connection.
     pub fn interrupt_handle(
         &self,
@@ -69,7 +73,7 @@ impl BootstrappedConn {
             return Err(BootstrapError::ConnectionDiscarded);
         };
         if let Err(error) =
-            probe::verify_required_functions_for(connection, self.capabilities.icechunk)
+            crate::probe::verify_required_functions_for(connection, self.capabilities.icechunk)
         {
             self.connection.take();
             self.capabilities.remote = false;
@@ -158,7 +162,7 @@ impl BootstrappedConn {
         self.capabilities = capabilities;
     }
 
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn from_test_connection(connection: Connection) -> Self {
         use crate::bootstrap::{
             BootstrapReport, BootstrapTimings, GoldenResult, HttpfsState, R4Report, SpatialState,
@@ -217,5 +221,28 @@ impl BootstrappedConn {
             report,
             generation: 0,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn task_probe_checks_required_functions_and_discards_missing_connection() {
+        let raw = duckdb::Connection::open_in_memory().unwrap();
+        let mut bootstrapped = BootstrappedConn::from_test_connection(raw);
+        assert!(matches!(
+            bootstrapped.probe_before_task(),
+            Err(BootstrapError::ProbeFailed {
+                probe: "required_functions",
+                ..
+            })
+        ));
+        assert!(!bootstrapped.has_connection());
+        assert!(matches!(
+            bootstrapped.probe_before_task(),
+            Err(BootstrapError::ConnectionDiscarded)
+        ));
     }
 }

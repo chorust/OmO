@@ -49,7 +49,7 @@ pub(super) fn panel(controller: &SeriesController) -> impl IntoElement {
             let total = snapshot.get().map_or(0, |snapshot| snapshot.rows.len());
             let selected = controller.selected_ids().len();
             if selected == 0 {
-                format!("{total} stations · none selected (the chart uses the first 20)")
+                format!("{total} stations · all included in series batch")
             } else {
                 format!("{total} stations · {selected} selected")
             }

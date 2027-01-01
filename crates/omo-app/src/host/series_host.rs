@@ -23,8 +23,8 @@ use omo_protocol::{
     },
     utc::parse_utc_rfc3339,
 };
-use std::collections::BTreeMap;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 pub type CatalogFile = CatalogDocument;
 
@@ -454,10 +454,6 @@ fn sql_string(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
 
-fn sql_ident(value: &str) -> String {
-    format!("\"{}\"", value.replace('"', "\"\""))
-}
-
 /// Column label per station: its name, or its id; duplicates fall back to `name (id)`.
 pub fn station_labels(stations: &[(String, Option<String>)]) -> Vec<String> {
     let base = |(id, name): &(String, Option<String>)| {
@@ -489,24 +485,7 @@ pub fn pivot_series_sql(
     window: [u32; 2],
 ) -> String {
     let stations = &stations[..stations.len().min(MAX_PIVOT_STATIONS)];
-    let labels = station_labels(stations);
-    let columns = stations
-        .iter()
-        .zip(&labels)
-        .map(|((id, _), label)| {
-            format!(
-                "max(value) FILTER (WHERE station_id = {}) AS {}",
-                sql_string(id),
-                sql_ident(label)
-            )
-        })
-        .collect::<Vec<_>>();
-    let mut sql = String::from("SELECT valid_time");
-    for column in columns {
-        sql.push_str(", ");
-        sql.push_str(&column);
-    }
-    sql.push_str(" FROM station_series");
+    let mut sql = String::from("SELECT * FROM station_series");
     let mut predicates = Vec::new();
     if let (Some(from), Some(to)) = (
         add_hours_iso(run_time, window[0]),
@@ -529,8 +508,17 @@ pub fn pivot_series_sql(
         sql.push_str(" WHERE ");
         sql.push_str(&predicates.join(" AND "));
     }
-    sql.push_str(" GROUP BY valid_time ORDER BY valid_time");
+    sql.push_str(" ORDER BY station_id, variable, valid_time");
     sql
+}
+
+pub fn selected_zarr_run(
+    runs: &[omo_protocol::series::ZarrCandidateRun],
+    index: Option<usize>,
+) -> Option<&omo_protocol::series::ZarrCandidateRun> {
+    index
+        .and_then(|index| runs.get(index))
+        .or_else(|| runs.first())
 }
 
 // ---- Icechunk & STAC UI-free host helpers -----------------------------------------------
@@ -574,7 +562,8 @@ pub fn apply_icechunk_overrides(
             layout.snapshot_id = Some(snap.to_owned());
         }
         let stat = statistic.trim();
-        if !stat.is_empty() && (layout.statistic.is_some() || !layout.available_statistics.is_empty())
+        if !stat.is_empty()
+            && (layout.statistic.is_some() || !layout.available_statistics.is_empty())
         {
             layout.statistic = Some(stat.to_owned());
         }
@@ -653,9 +642,17 @@ pub fn build_stac_catalog_entry(
     let (use_repo_uri, stac_url, stac_col) = match collection.repo_uri.as_deref() {
         Some(uri) => match validate_anonymous_https_input(uri, "repo_uri") {
             Ok(valid) => (Some(valid), None, None),
-            Err(_) => (None, Some(catalog_url.clone()), Some(collection_id.to_owned())),
+            Err(_) => (
+                None,
+                Some(catalog_url.clone()),
+                Some(collection_id.to_owned()),
+            ),
         },
-        None => (None, Some(catalog_url.clone()), Some(collection_id.to_owned())),
+        None => (
+            None,
+            Some(catalog_url.clone()),
+            Some(collection_id.to_owned()),
+        ),
     };
     let base = use_repo_uri.clone().unwrap_or(catalog_url);
     let first_lead_h = if is_5d { 1 } else { 0 };
@@ -718,6 +715,7 @@ pub fn build_stac_catalog_entry(
             lead_steps: Vec::new(),
             default_init_time_utc: None,
         }),
+        zarr_layout: None,
         spatial_layout: None,
         grid: GridSpec {
             kind: "regular_latlon".to_owned(),
@@ -825,6 +823,7 @@ pub fn build_direct_icechunk_entry(
             lead_steps: Vec::new(),
             default_init_time_utc: None,
         }),
+        zarr_layout: None,
         spatial_layout: None,
         grid: GridSpec {
             kind: "regular_latlon".to_owned(),
@@ -961,6 +960,7 @@ mod tests {
             },
             plan: "G".into(),
             scan_metrics: json!({"version_token": "12345|2026-11-23T06:30:00Z"}),
+            zarr: None,
         };
         let sidecar =
             build_m1_sidecar_json(Some("abc"), 10, entry, &catalog.version, Some(&body), None);
@@ -1009,6 +1009,7 @@ mod tests {
             },
             plan: "Icechunk".into(),
             scan_metrics: json!({"snapshot_id": "D3ERK9HN9P2DR69XSN00", "statistic": "mean"}),
+            zarr: None,
         };
         let sidecar =
             build_m1_sidecar_json(Some("abc"), 2, entry, &catalog.version, Some(&body), None);
@@ -1021,10 +1022,15 @@ mod tests {
             Some("mean")
         );
         assert_eq!(
-            sidecar.pointer("/catalog/statistic").and_then(Value::as_str),
+            sidecar
+                .pointer("/catalog/statistic")
+                .and_then(Value::as_str),
             Some("mean")
         );
-        assert_eq!(sidecar.pointer("/plan").and_then(Value::as_str), Some("Icechunk"));
+        assert_eq!(
+            sidecar.pointer("/plan").and_then(Value::as_str),
+            Some("Icechunk")
+        );
     }
 
     #[test]
@@ -1077,12 +1083,43 @@ mod tests {
             ("C'3".to_owned(), Some("Alpha".to_owned())),
         ];
         let sql = pivot_series_sql(&stations, "2026-11-23T06:00:00Z", [0, 72]);
-        assert!(sql.contains("AS \"Alpha (A1)\""));
-        assert!(sql.contains("AS \"B2\""));
-        assert!(sql.contains("station_id = 'C''3'"));
+        assert!(sql.contains("station_id IN ('A1', 'B2', 'C''3')"));
         assert!(sql.contains("valid_time >= '2026-11-23T06:00:00Z'"));
         assert!(sql.contains("valid_time <= '2026-11-26T06:00:00Z'"));
-        assert!(sql.ends_with("GROUP BY valid_time ORDER BY valid_time"));
+        assert!(sql.starts_with("SELECT * FROM station_series"));
+        assert!(sql.ends_with("ORDER BY station_id, variable, valid_time"));
+    }
+
+    #[test]
+    fn chart_query_preserves_nine_column_metric_identity_and_provenance() {
+        let sql = pivot_series_sql(&[("S1".into(), None)], "2026-11-23T06:00:00Z", [0, 72]);
+        assert!(sql.starts_with("SELECT * FROM station_series"));
+        assert!(sql.contains("station_id IN ('S1')"));
+        assert!(sql.contains("ORDER BY station_id, variable, valid_time"));
+        assert!(!sql.contains("max(value)"));
+        assert!(!sql.contains("statistic"));
+    }
+
+    #[test]
+    fn default_zarr_run_selection_pins_first_discovered_run_ref() {
+        use omo_protocol::series::{ForecastRun, ZarrCandidateRun};
+        use omo_protocol::zarr::RunRef;
+
+        let runs = vec![ZarrCandidateRun {
+            run: ForecastRun {
+                reference_time_utc: "2026-11-23T06:00:00Z".into(),
+                cycle: "06".into(),
+                horizon_h: 360,
+                valid_times: vec![],
+                object_url: "https://example.invalid/run".into(),
+                meta_etag: None,
+            },
+            run_ref: Some(RunRef("pinned-run-ref".into())),
+        }];
+        assert_eq!(
+            selected_zarr_run(&runs, None).and_then(|run| run.run_ref.clone()),
+            Some(RunRef("pinned-run-ref".into()))
+        );
     }
 
     #[test]
@@ -1091,7 +1128,7 @@ mod tests {
             .map(|index| (format!("S{index}"), None))
             .collect::<Vec<_>>();
         let sql = pivot_series_sql(&stations, "2026-11-23T06:00:00Z", [0, 6]);
-        assert_eq!(sql.matches("FILTER (WHERE").count(), MAX_PIVOT_STATIONS);
+        assert_eq!(sql.matches("'S").count(), MAX_PIVOT_STATIONS);
     }
 
     #[test]
@@ -1130,7 +1167,9 @@ mod tests {
             collection_id: Some("google-weathernext3-forecast-15-day-0-1-degree-virtual".into()),
             version: Some("0.2.0".into()),
             title: Some("WeatherNext 3 15d 0.1deg".into()),
-            repo_uri: Some("https://google-weathernext3.r2.dynamical.org/wn3/v0.2.0.icechunk".into()),
+            repo_uri: Some(
+                "https://google-weathernext3.r2.dynamical.org/wn3/v0.2.0.icechunk".into(),
+            ),
             license: Some("CC-BY-4.0".into()),
             grid_hint: Some("0.1deg".into()),
             time_axes: vec!["init_time".into(), "lead_time".into()],
@@ -1223,13 +1262,8 @@ mod tests {
         );
 
         // Summary text for Icechunk entries omits ECMWF hourly cadence text and displays Icechunk details.
-        let summary = format_catalog_summary(
-            &overridden,
-            None,
-            "2026-12-20T00:00:00Z",
-            "SNAP_XYZ",
-            "p90",
-        );
+        let summary =
+            format_catalog_summary(&overridden, None, "2026-12-20T00:00:00Z", "SNAP_XYZ", "p90");
         assert!(!summary.contains("hourly to 90 h"));
         assert!(summary.contains("5D statistic: p90"));
         assert!(summary.contains("Snapshot pin: SNAP_XYZ"));

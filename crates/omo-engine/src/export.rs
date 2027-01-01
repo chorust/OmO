@@ -170,7 +170,32 @@ pub fn export_sql_with_progress(
     job_snapshot: serde_json::Value,
     overwrite_confirmed: bool,
     row_count: Option<u64>,
+    on_stage: impl FnMut(&'static str),
+) -> Result<String, ExportError> {
+    export_sql_with_progress_and_commit(
+        conn,
+        sql,
+        target,
+        format,
+        job_snapshot,
+        overwrite_confirmed,
+        row_count,
+        on_stage,
+        |_| Ok(()),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn export_sql_with_progress_and_commit(
+    conn: &BootstrappedConn,
+    sql: &str,
+    target: &Path,
+    format: &str,
+    job_snapshot: serde_json::Value,
+    overwrite_confirmed: bool,
+    row_count: Option<u64>,
     mut on_stage: impl FnMut(&'static str),
+    after_step: impl FnMut(ExportStep) -> io::Result<()>,
 ) -> Result<String, ExportError> {
     let format = match format {
         "csv" => "CSV",
@@ -268,6 +293,12 @@ pub fn export_sql_with_progress(
     } else {
         None
     };
+    let zarr = job_snapshot
+        .get("zarr")
+        .filter(|value| !value.is_null())
+        .map(parse_zarr_attribution)
+        .transpose()?;
+
     let mut sidecar = if let Some(m1) = job_snapshot.get("m1_sidecar") {
         serde_json::json!({
             "schema": omo_protocol::export::SIDECAR_SCHEMA_V2,
@@ -300,6 +331,12 @@ pub fn export_sql_with_progress(
     if let (Some(duckice), Some(map)) = (duckice_meta, sidecar.as_object_mut()) {
         map.insert("duckice".to_owned(), duckice);
     }
+    if let (Some(zarr), Some(map)) = (zarr, sidecar.as_object_mut()) {
+        map.insert(
+            "zarr".to_owned(),
+            serde_json::to_value(zarr).map_err(|e| ExportError::Query(e.to_string()))?,
+        );
+    }
     fs::write(
         staging.path().join("sidecar"),
         serde_json::to_vec_pretty(&sidecar).map_err(|e| ExportError::Query(e.to_string()))?,
@@ -308,7 +345,7 @@ pub fn export_sql_with_progress(
     on_stage("committing");
     // Persist the staging directory so failures after the first commit step remain recoverable.
     let staging = staging.keep();
-    commit_staged(target, &staging, overwrite_confirmed, |_| Ok(()))?;
+    commit_staged(target, &staging, overwrite_confirmed, after_step)?;
     Ok(hash)
 }
 
@@ -320,9 +357,34 @@ pub fn export_map_png(
     png: &[u8],
     sidecar: impl FnOnce(&str) -> serde_json::Value,
     overwrite_confirmed: bool,
+    on_stage: impl FnMut(&'static str),
+    after_step: impl FnMut(ExportStep) -> io::Result<()>,
+) -> Result<String, ExportError> {
+    export_map_png_with_zarr(
+        target,
+        png,
+        None,
+        sidecar,
+        overwrite_confirmed,
+        on_stage,
+        after_step,
+    )
+}
+
+/// Publish a composite PNG with optional trusted Zarr attribution separate from the user request.
+pub fn export_map_png_with_zarr(
+    target: &Path,
+    png: &[u8],
+    zarr: Option<serde_json::Value>,
+    sidecar: impl FnOnce(&str) -> serde_json::Value,
+    overwrite_confirmed: bool,
     mut on_stage: impl FnMut(&'static str),
     after_step: impl FnMut(ExportStep) -> io::Result<()>,
 ) -> Result<String, ExportError> {
+    let zarr = zarr
+        .filter(|value| !value.is_null())
+        .map(|value| parse_zarr_attribution(&value))
+        .transpose()?;
     let parent = target.parent().ok_or(ExportError::InvalidPath)?;
     let name = target
         .file_name()
@@ -338,10 +400,13 @@ pub fn export_map_png(
     fs::write(staging.path().join(".omo-owner"), STAGING_OWNER_MARKER)?;
     fs::write(staging.path().join("data"), png)?;
     let hash = format!("{:x}", Sha256::digest(png));
+    let mut document = sidecar(&hash);
+    if let Some(zarr) = zarr {
+        document = crate::map::compose_export::build_sidecar_with_zarr(document, Some(zarr));
+    }
     fs::write(
         staging.path().join("sidecar"),
-        serde_json::to_vec_pretty(&sidecar(&hash))
-            .map_err(|e| ExportError::Query(e.to_string()))?,
+        serde_json::to_vec_pretty(&document).map_err(|e| ExportError::Query(e.to_string()))?,
     )?;
     fs::File::open(staging.path())?.sync_all()?;
     on_stage("committing");
@@ -349,6 +414,101 @@ pub fn export_map_png(
     let staging = staging.keep();
     commit_staged(target, &staging, overwrite_confirmed, after_step)?;
     Ok(hash)
+}
+
+pub fn parse_zarr_attribution(
+    value: &serde_json::Value,
+) -> Result<omo_protocol::export::ExportZarrAttribution, ExportError> {
+    use omo_protocol::{attribution::zarr_terms_segments, utc, zarr::ZarrSelection};
+
+    let invalid = || ExportError::Query("invalid or incomplete Zarr export attribution".into());
+    let attribution: omo_protocol::export::ExportZarrAttribution =
+        serde_json::from_value(value.clone()).map_err(|_| invalid())?;
+    let nonempty = |text: &str| !text.trim().is_empty();
+    if !nonempty(&attribution.provider)
+        || !nonempty(&attribution.dataset)
+        || !nonempty(&attribution.group)
+        || !nonempty(&attribution.attribution)
+        || !nonempty(&attribution.terms)
+        || !nonempty(&attribution.requested_run)
+        || !nonempty(&attribution.manifest_id)
+        || attribution.manifest_id.len() != 64
+        || !attribution
+            .manifest_id
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        || attribution.metrics.is_empty()
+        || attribution.sampling.is_null()
+        || attribution
+            .transformations
+            .iter()
+            .any(|item| !nonempty(item))
+    {
+        return Err(invalid());
+    }
+    for timestamp in std::iter::once(&attribution.evaluated_at_utc)
+        .chain(std::iter::once(&attribution.reference_time_utc))
+        .chain(std::iter::once(&attribution.checked_at_utc))
+        .chain(attribution.valid_times_utc.iter())
+    {
+        let Some(seconds) = utc::parse_utc_rfc3339(timestamp) else {
+            return Err(invalid());
+        };
+        if utc::format_utc_rfc3339(seconds) != *timestamp {
+            return Err(invalid());
+        }
+    }
+    if attribution.valid_times_utc.is_empty()
+        || attribution.window.start_h == 0
+        || attribution.window.start_h > attribution.window.end_h
+        || attribution.objects.is_empty()
+        || attribution
+            .objects
+            .iter()
+            .any(|object| object.validate().is_err())
+    {
+        return Err(invalid());
+    }
+    let group: omo_protocol::zarr::ZarrGroup =
+        serde_json::from_value(serde_json::Value::String(attribution.group.clone()))
+            .map_err(|_| invalid())?;
+    let metrics = attribution
+        .metrics
+        .iter()
+        .map(|metric| {
+            let mut core = metric.clone();
+            if let Some(obj) = core.as_object_mut() {
+                for key in ["source_unit", "display_unit"] {
+                    if let Some(unit) = obj.remove(key)
+                        && !unit.as_str().is_some_and(nonempty)
+                    {
+                        return Err(invalid());
+                    }
+                }
+                if let Some(conversion) = obj.remove("conversion")
+                    && !conversion.is_null()
+                    && !conversion.as_str().is_some_and(nonempty)
+                {
+                    return Err(invalid());
+                }
+            }
+            serde_json::from_value::<omo_protocol::zarr::ZarrMetric>(core).map_err(|_| invalid())
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if ZarrSelection::validate_fields(group, &metrics, attribution.window, u32::MAX).is_err() {
+        return Err(invalid());
+    }
+    let expected = zarr_terms_segments(&attribution.valid_times_utc, &attribution.evaluated_at_utc)
+        .map_err(|_| invalid())?;
+    if expected != attribution.terms_segments {
+        return Err(invalid());
+    }
+    if omo_protocol::attribution::zarr_has_realtime(&expected)
+        && attribution.terms == omo_protocol::attribution::ZARR_HISTORICAL_TERMS
+    {
+        return Err(invalid());
+    }
+    Ok(attribution)
 }
 
 fn now_utc_rfc3339() -> String {

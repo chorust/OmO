@@ -88,6 +88,9 @@ impl WorkerBackend for MapMock {
             "not a PMTiles v3 archive",
         ))
     }
+    fn zarr_cache(&mut self, body: &Value) -> Result<Value, BackendError> {
+        Ok(json!({"action": body["action"]}))
+    }
     fn interrupt(&mut self, _request_id: u64) -> Result<(), String> {
         Ok(())
     }
@@ -273,5 +276,20 @@ fn interrupting_a_field_load_reports_cancelled_and_frees_the_worker() {
         json!({"field_id": "f1", "progress_hz": 0}),
     );
     assert_eq!(session.wait_for(4, |_| true).kind, "result");
+    session.finish();
+}
+
+#[test]
+fn zarr_cache_is_dispatched_through_the_worker_route() {
+    let mut session = Session::start();
+    session.send(
+        2,
+        "zarr_cache",
+        json!({"action": "clear", "progress_hz": 0}),
+    );
+    let result = session.wait_for(2, |_| true);
+    assert_eq!(result.kind, "result");
+    assert_eq!(result.body["request_id"], 2);
+    assert_eq!(result.body["action"], "clear");
     session.finish();
 }
